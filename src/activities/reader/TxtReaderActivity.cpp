@@ -24,7 +24,7 @@ namespace {
 constexpr size_t CHUNK_SIZE = 8 * 1024;  // 8KB chunk for reading
 // Cache file magic and version
 constexpr uint32_t CACHE_MAGIC = 0x54585449;  // "TXTI"
-constexpr uint8_t CACHE_VERSION = 3;          // Increment when cache format changes
+constexpr uint8_t CACHE_VERSION = 4;  // Bump: Markdown display lines          // Increment when cache format changes
 }  // namespace
 
 void TxtReaderActivity::onEnter() {
@@ -110,6 +110,7 @@ void TxtReaderActivity::initializeReader() {
 
   // Store current settings for cache validation
   cachedFontId = SETTINGS.getReaderFontId(false);
+  isMarkdownFile = txt && MarkdownLine::isMarkdownPath(txt->getPath());
   cachedScreenMargin = SETTINGS.horizontal.screenMargin;
   cachedParagraphAlignment = SETTINGS.horizontal.paragraphAlignment;
 
@@ -169,7 +170,7 @@ void TxtReaderActivity::buildPageIndex() {
   GUI.drawPopup(renderer, tr(STR_INDEXING));
 
   while (offset < fileSize) {
-    std::vector<std::string> tempLines;
+    std::vector<DisplayLine> tempLines;
     size_t nextOffset = offset;
 
     if (!loadPageAtOffset(offset, tempLines, nextOffset)) {
@@ -196,7 +197,7 @@ void TxtReaderActivity::buildPageIndex() {
   LOG_DBG("TRS", "Built page index: %d pages", totalPages);
 }
 
-bool TxtReaderActivity::loadPageAtOffset(size_t offset, std::vector<std::string>& outLines, size_t& nextOffset) {
+bool TxtReaderActivity::loadPageAtOffset(size_t offset, std::vector<DisplayLine>& outLines, size_t& nextOffset) {
   outLines.clear();
   const size_t fileSize = txt->getFileSize();
 
@@ -217,8 +218,14 @@ bool TxtReaderActivity::loadPageAtOffset(size_t offset, std::vector<std::string>
     return false;
   }
   buffer[chunkSize] = '\0';
-  renderer.ensureSdCardFontReady(cachedFontId, reinterpret_cast<const char*>(buffer),
-                                 static_cast<uint8_t>(1u << EpdFontFamily::REGULAR));
+  isMarkdownFile = txt && MarkdownLine::isMarkdownPath(txt->getPath());
+  if (isMarkdownFile) {
+    markdownProcessor.reset();
+  }
+  const uint8_t fontStyleMask = isMarkdownFile
+                                    ? static_cast<uint8_t>((1u << EpdFontFamily::REGULAR) | (1u << EpdFontFamily::BOLD))
+                                    : static_cast<uint8_t>(1u << EpdFontFamily::REGULAR);
+  renderer.ensureSdCardFontReady(cachedFontId, reinterpret_cast<const char*>(buffer), fontStyleMask);
 
   // Parse lines from buffer
   size_t pos = 0;
@@ -247,6 +254,19 @@ bool TxtReaderActivity::loadPageAtOffset(size_t offset, std::vector<std::string>
 
     // Extract line content for display (without CR/LF)
     std::string line(reinterpret_cast<char*>(buffer + pos), displayLen);
+    EpdFontFamily::Style lineStyle = EpdFontFamily::REGULAR;
+    int lineIndentPx = 0;
+    if (isMarkdownFile) {
+      auto transformed = markdownProcessor.process(line);
+      if (transformed.skip) {
+        pos = lineEnd + 1;
+        continue;
+      }
+      line = std::move(transformed.text);
+      lineStyle = transformed.style == MarkdownLine::Style::Bold ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR;
+      lineIndentPx = transformed.indentPx;
+    }
+    const int effectiveWidth = std::max(1, viewportWidth - lineIndentPx);
 
     // Track position within this source line (in bytes from pos)
     size_t lineBytePos = 0;
@@ -255,14 +275,14 @@ bool TxtReaderActivity::loadPageAtOffset(size_t offset, std::vector<std::string>
     // then continue with wrapping when needed.
     do {
       if (line.empty()) {
-        outLines.emplace_back();
+        outLines.push_back(DisplayLine{line, lineStyle, lineIndentPx});
         break;
       }
 
-      int lineWidth = renderer.getTextAdvanceX(cachedFontId, line.c_str(), EpdFontFamily::REGULAR);
+      int lineWidth = renderer.getTextAdvanceX(cachedFontId, line.c_str(), lineStyle);
 
-      if (lineWidth <= viewportWidth) {
-        outLines.push_back(line);
+      if (lineWidth <= effectiveWidth) {
+        outLines.push_back(DisplayLine{line, lineStyle, lineIndentPx});
         lineBytePos = displayLen;  // Consumed entire display content
         line.clear();
         break;
@@ -302,7 +322,7 @@ bool TxtReaderActivity::loadPageAtOffset(size_t offset, std::vector<std::string>
         size_t hi = boundaries.size() - 1;
         while (lo <= hi) {
           const size_t mid = lo + (hi - lo) / 2;
-          if (renderer.getTextAdvanceX(cachedFontId, line.substr(0, boundaries[mid]).c_str(), EpdFontFamily::REGULAR) <= viewportWidth) {
+          if (renderer.getTextAdvanceX(cachedFontId, line.substr(0, boundaries[mid]).c_str(), lineStyle) <= effectiveWidth) {
             best = mid;
             if (mid == boundaries.size() - 1) break;
             lo = mid + 1;
@@ -331,7 +351,7 @@ bool TxtReaderActivity::loadPageAtOffset(size_t offset, std::vector<std::string>
         breakPos = 1;
       }
 
-      outLines.push_back(line.substr(0, breakPos));
+      outLines.push_back(DisplayLine{line.substr(0, breakPos), lineStyle, lineIndentPx});
 
       // Skip space at break point
       size_t skipChars = breakPos;
@@ -412,29 +432,29 @@ void TxtReaderActivity::renderPage() {
   const int baseLineHeight = renderer.getLineHeight(cachedFontId);
   const int lineHeight =
       std::max(1, static_cast<int>(baseLineHeight * SETTINGS.getReaderLineCompression(false) + 0.5f));
-  const int contentWidth = viewportWidth;
 
   // Render text lines with alignment
   auto renderLines = [&]() {
     int y = cachedOrientedMarginTop;
     for (const auto& line : currentPageLines) {
-      if (!line.empty()) {
-        int x = cachedOrientedMarginLeft;
+      if (!line.text.empty()) {
+        int x = cachedOrientedMarginLeft + line.indentPx;
+        const int contentWidth = std::max(1, viewportWidth - line.indentPx);
 
         // Apply text alignment
         switch (cachedParagraphAlignment) {
           case CrossPointSettings::LEFT_ALIGN:
           default:
-            // x already set to left margin
+            // x already set to left margin (+ indent)
             break;
           case CrossPointSettings::CENTER_ALIGN: {
-            int textWidth = renderer.getTextWidth(cachedFontId, line.c_str());
-            x = cachedOrientedMarginLeft + (contentWidth - textWidth) / 2;
+            int textWidth = renderer.getTextWidth(cachedFontId, line.text.c_str(), line.style);
+            x = cachedOrientedMarginLeft + line.indentPx + (contentWidth - textWidth) / 2;
             break;
           }
           case CrossPointSettings::RIGHT_ALIGN: {
-            int textWidth = renderer.getTextWidth(cachedFontId, line.c_str());
-            x = cachedOrientedMarginLeft + contentWidth - textWidth;
+            int textWidth = renderer.getTextWidth(cachedFontId, line.text.c_str(), line.style);
+            x = cachedOrientedMarginLeft + line.indentPx + contentWidth - textWidth;
             break;
           }
           case CrossPointSettings::JUSTIFIED:
@@ -443,7 +463,7 @@ void TxtReaderActivity::renderPage() {
             break;
         }
 
-        renderer.drawText(cachedFontId, x, y, line.c_str());
+        renderer.drawText(cachedFontId, x, y, line.text.c_str(), true, line.style);
       }
       y += lineHeight;
     }
