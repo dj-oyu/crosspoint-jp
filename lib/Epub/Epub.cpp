@@ -1,5 +1,6 @@
 #include "Epub.h"
 
+#include <Bench.h>
 #include <FsHelpers.h>
 #include <HalStorage.h>
 #include <JpegToBmpConverter.h>
@@ -301,6 +302,8 @@ void Epub::parseCssFiles(ZipFile* sharedZip) const {
 // load in the meta data for the epub file
 bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
   LOG_DBG("EBP", "Loading ePub: %s", filepath.c_str());
+  // [BENCH] total open cost (cache hit vs. full build) on every exit path.
+  bench::Timer loadTimer("Epub load");
 
   // Initialize spine/TOC cache
   bookMetadataCache.reset(new BookMetadataCache(cachePath));
@@ -315,7 +318,9 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
       // section during section building, not held for the whole session.
       if (!cssParser->validateCache()) {
         LOG_DBG("EBP", "CSS rules cache missing or stale, attempting to parse CSS files");
-        cssParser->deleteCache();
+        // No deleteCache() here: validateCache() already removed a stale
+        // file, and a missing file is a no-op for parseCssFiles' hasCache().
+        bench::Timer cssTimer("Epub load: css rebuild");
 
         // Reuse one open archive for the OPF + CSS passes.
         ZipFile sharedZip(filepath);

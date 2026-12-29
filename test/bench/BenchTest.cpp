@@ -35,6 +35,7 @@ int main() {
   {
     bench::Timer timer("scoped");
     CHECK(timer.elapsedUs() >= 0);
+    CHECK(timer.elapsedMs() <= timer.elapsedUs() / 1000);
   }
   CHECK(captured.size() == 2);
   CHECK(captured[1].rfind("[BENCH] scoped: ", 0) == 0);

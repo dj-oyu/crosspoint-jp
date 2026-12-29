@@ -74,9 +74,14 @@ bool Txt::ensureHtmlCache() {
       return false;
     }
     char metaBuf[32]{};
-    const size_t n = meta.read(metaBuf, sizeof(metaBuf) - 1);
+    // FsFile::read returns int (Arduino/SdFat), not size_t.
+    const int n = meta.read(metaBuf, static_cast<int>(sizeof(metaBuf) - 1));
     meta.close();
-    if (n == 0 || std::strtoull(metaBuf, nullptr, 10) != fileSize) {
+    if (n <= 0) {
+      return false;
+    }
+    metaBuf[n] = '\0';
+    if (std::strtoull(metaBuf, nullptr, 10) != fileSize) {
       return false;  // Source changed since the cache was built.
     }
     FsFile cache;
@@ -95,7 +100,12 @@ bool Txt::ensureHtmlCache() {
     return head.find(tag) != std::string::npos;
   };
 
-  if (cacheIsValid()) {
+  bool valid = false;
+  {
+    bench::Timer timer("Txt html cache validate");
+    valid = cacheIsValid();
+  }
+  if (valid) {
     return true;
   }
   Storage.remove(htmlPath.c_str());

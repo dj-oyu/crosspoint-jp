@@ -1,3 +1,5 @@
+#include <Bench.h>
+
 #include "TxtReaderActivity.h"
 
 #include <FontCacheManager.h>
@@ -130,6 +132,8 @@ void TxtReaderActivity::initializeReader() {
   if (linesPerPage < 1) linesPerPage = 1;
 
   LOG_DBG("TRS", "Viewport: %dx%d, lines per page: %d", viewportWidth, viewportHeight, linesPerPage);
+  // [BENCH] open cost: XHTML cache validation/build + page-index load/build.
+  bench::Timer openTimer("TxtReader open");
 
   // Convert .txt/.md to cached XHTML (TxtToHtml, version-tagged) so the
   // converted form is ready for any XHTML renderer; paging itself still reads
@@ -327,6 +331,8 @@ void TxtReaderActivity::render(RenderLock&&) {
   if (!txt) {
     return;
   }
+  // [BENCH] page load + draw on every exit path.
+  bench::Timer renderTimer("TxtReader render");
 
   // Initialize reader if not done
   if (!initialized) {

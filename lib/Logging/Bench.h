@@ -87,6 +87,7 @@ class Timer {
   Timer& operator=(const Timer&) = delete;
 
   [[nodiscard]] uint32_t elapsedUs() const { return nowUs() - startUs_; }
+  [[nodiscard]] uint32_t elapsedMs() const { return elapsedUs() / 1000; }
 
  private:
   std::string label_;
