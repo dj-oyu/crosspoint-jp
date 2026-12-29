@@ -131,6 +131,13 @@ void TxtReaderActivity::initializeReader() {
 
   LOG_DBG("TRS", "Viewport: %dx%d, lines per page: %d", viewportWidth, viewportHeight, linesPerPage);
 
+  // Convert .txt/.md to cached XHTML (TxtToHtml, version-tagged) so the
+  // converted form is ready for any XHTML renderer; paging itself still reads
+  // the raw source so Japanese layout handling is unchanged.
+  if (txt) {
+    txt->ensureHtmlCache();
+  }
+
   // Try to load cached page index first
   if (!loadPageIndexCache()) {
     // Cache not found, build page index

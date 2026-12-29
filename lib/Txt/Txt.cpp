@@ -1,8 +1,12 @@
 #include "Txt.h"
 
+#include <cstdlib>
+
+#include <Bench.h>
 #include <FsHelpers.h>
 #include <JpegToBmpConverter.h>
 #include <Logging.h>
+#include <TxtToHtml.h>
 
 Txt::Txt(std::string path, std::string cacheBasePath)
     : filepath(std::move(path)), cacheBasePath(std::move(cacheBasePath)) {
@@ -40,12 +44,88 @@ std::string Txt::getTitle() const {
   size_t lastSlash = filepath.find_last_of('/');
   std::string filename = (lastSlash != std::string::npos) ? filepath.substr(lastSlash + 1) : filepath;
 
-  // Remove .txt extension
-  if (FsHelpers::hasTxtExtension(filename)) {
+  // Remove .txt / .md extension
+  if (FsHelpers::hasTxtExtension(filename) || FsHelpers::hasMarkdownExtension(filename)) {
     filename = filename.substr(0, filename.length() - 4);
   }
 
   return filename;
+}
+
+namespace {
+int readIntoBuffer(void* ctx, uint8_t* buf, size_t size) { return static_cast<FsFile*>(ctx)->read(buf, size); }
+}  // namespace
+
+bool Txt::ensureHtmlCache() {
+  if (!loaded) {
+    return false;
+  }
+  setupCacheDir();
+  const std::string htmlPath = getHtmlCachePath();
+  const std::string metaPath = htmlPath + ".meta";
+  const std::string tag = TxtToHtml::cacheVersionTag(filepath);
+
+  auto cacheIsValid = [&]() {
+    if (!Storage.exists(htmlPath.c_str()) || !Storage.exists(metaPath.c_str())) {
+      return false;
+    }
+    FsFile meta;
+    if (!Storage.openFileForRead("TXT", metaPath, meta)) {
+      return false;
+    }
+    char metaBuf[32]{};
+    const size_t n = meta.read(metaBuf, sizeof(metaBuf) - 1);
+    meta.close();
+    if (n == 0 || std::strtoull(metaBuf, nullptr, 10) != fileSize) {
+      return false;  // Source changed since the cache was built.
+    }
+    FsFile cache;
+    if (!Storage.openFileForRead("TXT", htmlPath, cache)) {
+      return false;
+    }
+    // The version tag is the first comment of the XHTML, right after the
+    // <?xml ...?> prolog.
+    std::string head(256, '\0');
+    const size_t headLen = cache.read(head.data(), head.size());
+    cache.close();
+    return headLen >= tag.size() && head.find(tag, 0, headLen) != std::string::npos;
+  };
+
+  if (cacheIsValid()) {
+    return true;
+  }
+  Storage.remove(htmlPath.c_str());
+  Storage.remove(metaPath.c_str());
+
+  FsFile src, dst;
+  if (!Storage.openFileForRead("TXT", filepath, src)) {
+    LOG_ERR("TXT", "Failed to open source for XHTML conversion: %s", filepath.c_str());
+    return false;
+  }
+  if (!Storage.openFileForWrite("TXT", htmlPath, dst)) {
+    src.close();
+    return false;
+  }
+  bool ok = false;
+  {
+    bench::Timer timer("TxtToHtml convert");
+    ok = TxtToHtml::stream(filepath, &src, &readIntoBuffer, dst);
+  }
+  src.close();
+  dst.close();
+  if (!ok) {
+    LOG_ERR("TXT", "TxtToHtml conversion failed: %s", filepath.c_str());
+    Storage.remove(htmlPath.c_str());
+    return false;
+  }
+  FsFile meta;
+  if (!Storage.openFileForWrite("TXT", metaPath, meta)) {
+    return false;
+  }
+  meta.printf("%zu\n", fileSize);
+  meta.close();
+  LOG_DBG("TXT", "Cached XHTML for %s (%zu bytes)", filepath.c_str(), fileSize);
+  return true;
 }
 
 void Txt::setupCacheDir() const {
