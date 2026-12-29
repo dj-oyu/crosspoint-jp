@@ -19,6 +19,7 @@
 #include <esp_task_wdt.h>
 #include <sys/time.h>
 
+#include <algorithm>
 #include <cstring>
 #include <ctime>
 
@@ -597,6 +598,28 @@ void loop() {
         if (!path.isEmpty()) {
           activityManager.goToReader(std::string(path.c_str()));
           logSerial.printf("OPEN_OK:%s\n", path.c_str());
+        }
+      } else if (cmd.startsWith("CAT ")) {
+        String path = cmd.substring(4);
+        path.trim();
+        if (!path.isEmpty()) {
+          FsFile f;
+          if (!Storage.openFileForRead("HIL", path.c_str(), f)) {
+            logSerial.println("CAT_ERR:NOT_FOUND");
+          } else {
+            logSerial.println("CAT_START");
+            uint8_t buffer[256];
+            size_t remaining = 8192;
+            while (remaining > 0) {
+              const int toRead = static_cast<int>(std::min<size_t>(remaining, sizeof(buffer)));
+              const int read = f.read(buffer, toRead);
+              if (read <= 0) break;
+              logSerial.write(buffer, static_cast<size_t>(read));
+              remaining -= static_cast<size_t>(read);
+            }
+            logSerial.println();
+            logSerial.println("CAT_END");
+          }
         }
       } else if (cmd == "LS" || cmd.startsWith("LS ")) {
         String dir = cmd.startsWith("LS ") ? cmd.substring(3) : String("/");

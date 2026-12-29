@@ -157,6 +157,7 @@ void TxtReaderActivity::initializeReader() {
 }
 
 void TxtReaderActivity::buildPageIndex() {
+  bench::Timer indexTimer("TxtReader buildPageIndex");
   pageOffsets.clear();
   pageOffsets.push_back(0);  // First page starts at offset 0
 
@@ -216,6 +217,8 @@ bool TxtReaderActivity::loadPageAtOffset(size_t offset, std::vector<std::string>
     return false;
   }
   buffer[chunkSize] = '\0';
+  renderer.ensureSdCardFontReady(cachedFontId, reinterpret_cast<const char*>(buffer),
+                                 static_cast<uint8_t>(1u << EpdFontFamily::REGULAR));
 
   // Parse lines from buffer
   size_t pos = 0;
@@ -265,19 +268,61 @@ bool TxtReaderActivity::loadPageAtOffset(size_t offset, std::vector<std::string>
         break;
       }
 
-      // Find break point
-      size_t breakPos = line.length();
-      while (breakPos > 0 && renderer.getTextWidth(cachedFontId, line.substr(0, breakPos).c_str()) > viewportWidth) {
-        // Try to break at space
-        size_t spacePos = line.rfind(' ', breakPos - 1);
-        if (spacePos != std::string::npos && spacePos > 0) {
-          breakPos = spacePos;
-        } else {
-          // Break at character boundary for UTF-8
-          breakPos--;
-          // Make sure we don't break in the middle of a UTF-8 sequence
-          while (breakPos > 0 && (line[breakPos] & 0xC0) == 0x80) {
-            breakPos--;
+      // Find break point via binary search over UTF-8 codepoint boundaries
+      // (O(log N) getTextWidth calls instead of the previous O(N^2) scan).
+      std::vector<size_t> boundaries;
+      boundaries.reserve(line.size());
+      for (size_t i = 0; i < line.size();) {
+        const auto lead = static_cast<unsigned char>(line[i]);
+        size_t len = 1;
+        if (lead >= 0xC2 && lead <= 0xDF) {
+          len = 2;
+        } else if (lead >= 0xE0 && lead <= 0xEF) {
+          len = 3;
+        } else if (lead >= 0xF0 && lead <= 0xF4) {
+          len = 4;
+        }
+        bool valid = true;
+        for (size_t k = 1; k < len; ++k) {
+          if (i + k >= line.size() || (static_cast<unsigned char>(line[i + k]) & 0xC0) != 0x80) {
+            valid = false;
+            break;
+          }
+        }
+        if (!valid) len = 1;
+        i += len;
+        boundaries.push_back(i);
+      }
+
+      // Largest prefix that fits; fall back to at least one codepoint.
+      size_t breakPos = boundaries.empty() ? 1 : boundaries.front();
+      if (!boundaries.empty()) {
+        size_t best = 0;
+        size_t lo = 0;
+        size_t hi = boundaries.size() - 1;
+        while (lo <= hi) {
+          const size_t mid = lo + (hi - lo) / 2;
+          if (renderer.getTextWidth(cachedFontId, line.substr(0, boundaries[mid]).c_str()) <= viewportWidth) {
+            best = mid;
+            if (mid == boundaries.size() - 1) break;
+            lo = mid + 1;
+          } else {
+            if (mid == 0) break;
+            hi = mid - 1;
+          }
+        }
+        breakPos = boundaries[best];
+      }
+
+      // Preserve English word wrap: if the break lands mid-word (ASCII
+      // printable on both sides), back up to the last space in the prefix.
+      if (breakPos < line.size() && breakPos > 0) {
+        const auto nextChar = static_cast<unsigned char>(line[breakPos]);
+        const auto prevChar = static_cast<unsigned char>(line[breakPos - 1]);
+        if (nextChar > 0x20 && nextChar < 0x7F && prevChar > 0x20 && prevChar < 0x7F) {
+          const size_t spacePos = line.rfind(' ', breakPos - 1);
+          if (spacePos != std::string::npos && spacePos > 0) {
+            breakPos = spacePos;
           }
         }
       }
