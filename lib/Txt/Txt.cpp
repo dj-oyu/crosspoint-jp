@@ -86,9 +86,13 @@ bool Txt::ensureHtmlCache() {
     // The version tag is the first comment of the XHTML, right after the
     // <?xml ...?> prolog.
     std::string head(256, '\0');
-    const size_t headLen = cache.read(head.data(), head.size());
+    const int headRead = cache.read(head.data(), head.size());
     cache.close();
-    return headLen >= tag.size() && head.find(tag, 0, headLen) != std::string::npos;
+    if (headRead <= 0) {
+      return false;
+    }
+    head.resize(static_cast<size_t>(headRead));
+    return head.find(tag) != std::string::npos;
   };
 
   if (cacheIsValid()) {
