@@ -259,7 +259,7 @@ bool TxtReaderActivity::loadPageAtOffset(size_t offset, std::vector<std::string>
         break;
       }
 
-      int lineWidth = renderer.getTextWidth(cachedFontId, line.c_str());
+      int lineWidth = renderer.getTextAdvanceX(cachedFontId, line.c_str(), EpdFontFamily::REGULAR);
 
       if (lineWidth <= viewportWidth) {
         outLines.push_back(line);
@@ -302,7 +302,7 @@ bool TxtReaderActivity::loadPageAtOffset(size_t offset, std::vector<std::string>
         size_t hi = boundaries.size() - 1;
         while (lo <= hi) {
           const size_t mid = lo + (hi - lo) / 2;
-          if (renderer.getTextWidth(cachedFontId, line.substr(0, boundaries[mid]).c_str()) <= viewportWidth) {
+          if (renderer.getTextAdvanceX(cachedFontId, line.substr(0, boundaries[mid]).c_str(), EpdFontFamily::REGULAR) <= viewportWidth) {
             best = mid;
             if (mid == boundaries.size() - 1) break;
             lo = mid + 1;
