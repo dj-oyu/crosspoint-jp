@@ -23,13 +23,15 @@ void TableRowBlock::render(GfxRenderer& renderer, const int x, const int y, cons
   const int16_t pad = layout->cellPadding;
   const int numCols = static_cast<int>(layout->colWidths.size());
 
+  const bool scanning = renderer.isPrewarmScanning();
+
   // Left-align table
   int totalTableWidth = 0;
   for (auto w : layout->colWidths) totalTableWidth += w;
   const int tableX = x;
 
   // Draw top border for first row
-  if (isFirstRow) {
+  if (isFirstRow && !scanning) {
     renderer.drawLine(tableX, y, tableX + totalTableWidth, y, true);
   }
 
@@ -39,7 +41,7 @@ void TableRowBlock::render(GfxRenderer& renderer, const int x, const int y, cons
     const int colW = layout->colWidths[col];
 
     // Left vertical border
-    renderer.drawLine(cellX, y, cellX, y + rowHeight, true);
+    if (!scanning) renderer.drawLine(cellX, y, cellX, y + rowHeight, true);
 
     // Cell text lines
     if (col < static_cast<int>(cellLines.size())) {
@@ -58,10 +60,10 @@ void TableRowBlock::render(GfxRenderer& renderer, const int x, const int y, cons
   }
 
   // Right border of last column
-  renderer.drawLine(cellX, y, cellX, y + rowHeight, true);
+  if (!scanning) renderer.drawLine(cellX, y, cellX, y + rowHeight, true);
 
   // Bottom border
-  renderer.drawLine(tableX, y + rowHeight, tableX + totalTableWidth, y + rowHeight, true);
+  if (!scanning) renderer.drawLine(tableX, y + rowHeight, tableX + totalTableWidth, y + rowHeight, true);
 }
 
 bool TableRowBlock::serialize(FsFile& file) const {
