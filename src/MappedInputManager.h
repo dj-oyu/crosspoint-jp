@@ -39,6 +39,11 @@ class MappedInputManager {
   bool isPressed(Button button) const;
   bool wasAnyPressed() const;
   bool wasAnyReleased() const;
+  // Inject a single virtual page-turn press (press now, auto-release on the
+  // next update()) mapped through the same side-button / orientation /
+  // PREV_NEXT mapping as wasPressed(PageForward/PageBack).
+  void injectPageForward();
+  void injectPageBack();
   unsigned long getHeldTime() const;
   Labels mapLabels(const char* back, const char* confirm, const char* previous, const char* next) const;
 
@@ -60,4 +65,5 @@ class MappedInputManager {
   Orientation effectiveOrientation = Orientation::Portrait;
 
   bool mapButton(Button button, bool (HalGPIO::*fn)(uint8_t) const) const;
+  uint8_t hardwareIndexFor(Button button) const;
 };
