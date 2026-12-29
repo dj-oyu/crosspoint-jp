@@ -50,7 +50,7 @@ class HalGPIO {
   // Edges are cleared by update() and a pending release is applied there,
   // so an injected press presents wasPressed for one frame and wasReleased
   // for the next, exactly like a physical press.
-  static constexpr uint8_t kButtonCount = BTN_POWER + 1;
+  static constexpr uint8_t kButtonCount = 7;  // BTN_BACK(0)..BTN_POWER(6)
   bool injectedDown[kButtonCount] = {};
   bool injectedWasPressed[kButtonCount] = {};
   bool injectedWasReleased[kButtonCount] = {};
