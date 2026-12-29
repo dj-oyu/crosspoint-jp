@@ -19,6 +19,7 @@
 #include <esp_task_wdt.h>
 #include <sys/time.h>
 
+#include <algorithm>
 #include <cstring>
 #include <ctime>
 
@@ -561,11 +562,17 @@ void loop() {
     lastMemPrint = millis();
   }
 
+  // Check for any user activity (button press or release) or active background work
+  static unsigned long lastActivityTime = millis();
+
   // Handle incoming serial commands,
   // nb: we use logSerial from logging to avoid deprecation warnings
   if (logSerial.available() > 0) {
     String line = logSerial.readStringUntil('\n');
     if (line.startsWith("CMD:")) {
+      // Keep the device awake while a host is driving it via serial commands.
+      lastActivityTime = millis();
+      powerManager.setPowerSaving(false);
       String cmd = line.substring(4);
       cmd.trim();
       if (cmd == "SCREENSHOT") {
@@ -574,12 +581,65 @@ void loop() {
         uint8_t* buf = display.getFrameBuffer();
         logSerial.write(buf, bufferSize);
         logSerial.printf("SCREENSHOT_END\n");
+      } else if (cmd == "NEXT") {
+        mappedInputManager.injectPageForward();
+        logSerial.printf("KEY_OK:NEXT\n");
+      } else if (cmd == "PREV") {
+        mappedInputManager.injectPageBack();
+        logSerial.printf("KEY_OK:PREV\n");
+      } else if (cmd == "HOME") {
+        activityManager.goHome();
+        logSerial.printf("HOME_OK\n");
+      } else if (cmd == "MEM") {
+        logSerial.printf("MEM:%d,%d,%d\n", ESP.getFreeHeap(), ESP.getMinFreeHeap(), ESP.getMaxAllocHeap());
+      } else if (cmd.startsWith("OPEN ")) {
+        String path = cmd.substring(5);
+        path.trim();
+        if (!path.isEmpty()) {
+          activityManager.goToReader(std::string(path.c_str()));
+          logSerial.printf("OPEN_OK:%s\n", path.c_str());
+        }
+      } else if (cmd.startsWith("CAT ")) {
+        String path = cmd.substring(4);
+        path.trim();
+        if (!path.isEmpty()) {
+          FsFile f;
+          if (!Storage.openFileForRead("HIL", path.c_str(), f)) {
+            logSerial.println("CAT_ERR:NOT_FOUND");
+          } else {
+            logSerial.println("CAT_START");
+            uint8_t buffer[256];
+            size_t remaining = 8192;
+            while (remaining > 0) {
+              const int toRead = static_cast<int>(std::min<size_t>(remaining, sizeof(buffer)));
+              const int read = f.read(buffer, toRead);
+              if (read <= 0) break;
+              logSerial.write(buffer, static_cast<size_t>(read));
+              remaining -= static_cast<size_t>(read);
+            }
+            logSerial.println();
+            logSerial.println("CAT_END");
+          }
+        }
+      } else if (cmd == "LS" || cmd.startsWith("LS ")) {
+        String dir = cmd.startsWith("LS ") ? cmd.substring(3) : String("/");
+        dir.trim();
+        if (dir.isEmpty()) dir = "/";
+        logSerial.printf("LS_START\n");
+        auto dirHandle = Storage.open(dir.c_str());
+        if (dirHandle && dirHandle.isDirectory()) {
+          char name[256];
+          for (auto entry = dirHandle.openNextFile(); entry; entry = dirHandle.openNextFile()) {
+            if (entry.getName(name, sizeof(name)) > 0) {
+              logSerial.printf("%s%s\n", name, entry.isDirectory() ? "/" : "");
+            }
+            entry.close();
+          }
+        }
+        logSerial.printf("LS_END\n");
       }
     }
   }
-
-  // Check for any user activity (button press or release) or active background work
-  static unsigned long lastActivityTime = millis();
   if (gpio.wasAnyPressed() || gpio.wasAnyReleased() || halTiltSensor.hadActivity() ||
       activityManager.preventAutoSleep()) {
     lastActivityTime = millis();         // Reset inactivity timer

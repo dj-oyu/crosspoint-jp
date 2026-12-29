@@ -46,6 +46,16 @@ class HalGPIO {
   bool lastUsbConnected = false;
   bool usbStateChanged = false;
 
+  // Virtual button state injected via injectPress() (HIL serial commands).
+  // Edges are cleared by update() and a pending release is applied there,
+  // so an injected press presents wasPressed for one frame and wasReleased
+  // for the next, exactly like a physical press.
+  static constexpr uint8_t kButtonCount = 7;  // BTN_BACK(0)..BTN_POWER(6)
+  bool injectedDown[kButtonCount] = {};
+  bool injectedWasPressed[kButtonCount] = {};
+  bool injectedWasReleased[kButtonCount] = {};
+  bool injectedReleasePending[kButtonCount] = {};
+
  public:
   enum class DeviceType : uint8_t { X4, X3 };
 
@@ -73,6 +83,12 @@ class HalGPIO {
 
   // Button input methods
   void update();
+  // Inject a virtual button press: wasPressed/isPressed become true until
+  // the next update(), then the button auto-releases (wasReleased for one
+  // frame). Safe to call between update() calls (e.g. from the serial
+  // command handler in loop()); the release lands on the following update().
+  void injectPress(uint8_t buttonIndex);
+  void injectRelease(uint8_t buttonIndex);
   bool isPressed(uint8_t buttonIndex) const;
   bool wasPressed(uint8_t buttonIndex) const;
   bool wasAnyPressed() const;

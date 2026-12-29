@@ -201,6 +201,7 @@ void FileBrowserActivity::loadFiles() {
     } else {
       std::string_view filename{name};
       if (FsHelpers::hasEpubExtension(filename) || FsHelpers::hasXtcExtension(filename) ||
+          FsHelpers::hasTxtExtension(filename) || FsHelpers::hasMarkdownExtension(filename) ||
           FsHelpers::hasBmpExtension(filename)) {
         // Store original (NFD) filename for path construction.
         // NFC normalization is done at display time only.
@@ -211,7 +212,8 @@ void FileBrowserActivity::loadFiles() {
   sortFileList(files);
 
   const size_t bookCount = static_cast<size_t>(std::count_if(files.begin(), files.end(), [](const std::string& file) {
-    return FsHelpers::hasEpubExtension(file) || FsHelpers::hasXtcExtension(file);
+    return FsHelpers::hasEpubExtension(file) || FsHelpers::hasXtcExtension(file) ||
+           FsHelpers::hasTxtExtension(file) || FsHelpers::hasMarkdownExtension(file);
   }));
 
   // 書籍が1冊も無いディレクトリ（画像だけ、サブディレクトリだけ等）では

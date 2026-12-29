@@ -31,11 +31,17 @@ class Epub {
   // CSS files
   std::vector<std::string> cssFiles;
 
-  bool findContentOpfFile(std::string* contentOpfFile) const;
-  bool parseContentOpf(BookMetadataCache::BookMetadata& bookMetadata);
-  bool parseTocNcxFile() const;
-  bool parseTocNavFile() const;
-  void parseCssFiles() const;
+  // When sharedZip is given, these reuse the already-open archive instead of
+  // constructing a fresh ZipFile per item (upstream 2.1.0 archive reuse).
+  bool findContentOpfFile(std::string* contentOpfFile, ZipFile* sharedZip = nullptr) const;
+  bool parseContentOpf(BookMetadataCache::BookMetadata& bookMetadata, ZipFile* sharedZip = nullptr);
+  bool parseTocNcxFile(ZipFile* sharedZip = nullptr) const;
+  bool parseTocNavFile(ZipFile* sharedZip = nullptr) const;
+  void parseCssFiles(ZipFile* sharedZip = nullptr) const;
+  // ZipFile* overloads of the public item accessors, for reuse inside load().
+  uint8_t* readItemContentsToBytes(const std::string& itemHref, size_t* size, bool trailingNullByte, ZipFile* zip) const;
+  bool readItemContentsToStream(const std::string& itemHref, Print& out, size_t chunkSize, ZipFile* zip) const;
+  bool getItemSize(const std::string& itemHref, size_t* size, ZipFile* zip) const;
 
  public:
   explicit Epub(std::string filepath, const std::string& cacheDir) : filepath(std::move(filepath)) {

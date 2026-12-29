@@ -23,6 +23,13 @@ class Txt {
 
   void setupCacheDir() const;
 
+  // Convert the .txt/.md source to cached XHTML (TxtToHtml::stream, 8 KB chunks).
+  // Regenerates only when the cache is missing, its TXT/MD_CACHE_VERSION tag is
+  // stale, or the source file size changed (sidecar meta file). Returns false on I/O
+  // or conversion failure; the raw-file reader keeps working either way.
+  bool ensureHtmlCache();
+  [[nodiscard]] std::string getHtmlCachePath() const { return cachePath + "/converted.xhtml"; }
+
   // Cover image support - looks for cover.bmp/jpg/jpeg/png in same folder as txt file
   [[nodiscard]] std::string getCoverBmpPath() const;
   [[nodiscard]] bool generateCoverBmp() const;

@@ -26,7 +26,7 @@ constexpr SidePair kSideX3{HalGPIO::BTN_UP, HalGPIO::BTN_DOWN};
 constexpr ButtonIndex mirrorFront(ButtonIndex idx) { return 3 - idx; }
 }  // namespace
 
-bool MappedInputManager::mapButton(const Button button, bool (HalGPIO::*fn)(uint8_t) const) const {
+uint8_t MappedInputManager::hardwareIndexFor(const Button button) const {
   const auto sideLayout = static_cast<CrossPointSettings::SIDE_BUTTON_LAYOUT>(SETTINGS.sideButtonLayout);
   const bool isX3 = gpio.deviceIsX3();
   const SidePair& sideHw = isX3 ? kSideX3 : kSideX4;
@@ -34,66 +34,43 @@ bool MappedInputManager::mapButton(const Button button, bool (HalGPIO::*fn)(uint
   const bool landscapeCW = effectiveOrientation == Orientation::LandscapeClockwise;
   const bool landscapeCCW = effectiveOrientation == Orientation::LandscapeCounterClockwise;
 
-  // 画面から見た並び。上下反転時は物理位置が入れ替わる。
   const ButtonIndex sideFirst = inverted ? sideHw.second : sideHw.first;
   const ButtonIndex sideSecond = inverted ? sideHw.first : sideHw.second;
-
-  // 値の増減方向。X3 は横並びなので「右＝増」、X4 は縦並びなので「上＝増」。
-  // リストのカーソル移動は両機種とも「先頭側＝前の項目」で一致するので、
-  // 増減だけが X3 で Up/Down と逆向きになる。
   const ButtonIndex sideIncrease = isX3 ? sideSecond : sideFirst;
   const ButtonIndex sideDecrease = isX3 ? sideFirst : sideSecond;
 
-  // ページ送りだけは読書方向の好み（sideButtonLayout）で極性を反転できる。
-  // ここは反転前の物理インデックスを使い、向き補正は case 側でまとめて行う。
   const bool prevNext = sideLayout == CrossPointSettings::PREV_NEXT;
   const ButtonIndex pageBackHw = prevNext ? sideHw.first : sideHw.second;
   const ButtonIndex pageForwardHw = prevNext ? sideHw.second : sideHw.first;
 
   switch (button) {
-    case Button::Back:
-      // Logical Back maps to user-configured front button.
-      // Inverted: mirror the hardware position.
-      return (gpio.*fn)(inverted ? mirrorFront(SETTINGS.frontButtonBack) : SETTINGS.frontButtonBack);
-    case Button::Confirm:
-      // Logical Confirm maps to user-configured front button.
-      return (gpio.*fn)(inverted ? mirrorFront(SETTINGS.frontButtonConfirm) : SETTINGS.frontButtonConfirm);
+    case Button::Back: return inverted ? mirrorFront(SETTINGS.frontButtonBack) : SETTINGS.frontButtonBack;
+    case Button::Confirm: return inverted ? mirrorFront(SETTINGS.frontButtonConfirm) : SETTINGS.frontButtonConfirm;
     case Button::Left:
-      // CCW: front buttons rotate to right side, physical top-to-bottom is
-      // GPIO 3,2,1,0. "Left" (previous) should be physical top = GPIO of Right.
-      if (inverted) return (gpio.*fn)(mirrorFront(SETTINGS.frontButtonLeft));
-      if (landscapeCCW) return (gpio.*fn)(SETTINGS.frontButtonRight);
-      return (gpio.*fn)(SETTINGS.frontButtonLeft);
+      if (inverted) return mirrorFront(SETTINGS.frontButtonLeft);
+      if (landscapeCCW) return SETTINGS.frontButtonRight;
+      return SETTINGS.frontButtonLeft;
     case Button::Right:
-      // CCW: "Right" (next) should be physical bottom-ish = GPIO of Left.
-      if (inverted) return (gpio.*fn)(mirrorFront(SETTINGS.frontButtonRight));
-      if (landscapeCCW) return (gpio.*fn)(SETTINGS.frontButtonLeft);
-      return (gpio.*fn)(SETTINGS.frontButtonRight);
-    case Button::Up:
-      // 側面ボタンの並びの先頭側。リストでは「前の項目」に相当する。
-      return (gpio.*fn)(sideFirst);
-    case Button::Down:
-      return (gpio.*fn)(sideSecond);
-    case Button::ValueIncrease:
-      return (gpio.*fn)(sideIncrease);
-    case Button::ValueDecrease:
-      return (gpio.*fn)(sideDecrease);
-    case Button::Power:
-      // Power button bypasses remapping.
-      return (gpio.*fn)(HalGPIO::BTN_POWER);
-    case Button::PageBack:
-      // Reader page navigation uses side buttons and can be swapped via settings.
-      // Inverted: side buttons swap physical position.
-      // CW: side buttons move to bottom, Down(left)/Up(right), swap needed.
-      if (inverted || landscapeCW) return (gpio.*fn)(pageForwardHw);
-      return (gpio.*fn)(pageBackHw);
-    case Button::PageForward:
-      if (inverted || landscapeCW) return (gpio.*fn)(pageBackHw);
-      return (gpio.*fn)(pageForwardHw);
+      if (inverted) return mirrorFront(SETTINGS.frontButtonRight);
+      if (landscapeCCW) return SETTINGS.frontButtonLeft;
+      return SETTINGS.frontButtonRight;
+    case Button::Up: return sideFirst;
+    case Button::Down: return sideSecond;
+    case Button::ValueIncrease: return sideIncrease;
+    case Button::ValueDecrease: return sideDecrease;
+    case Button::Power: return HalGPIO::BTN_POWER;
+    case Button::PageBack: return (inverted || landscapeCW) ? pageForwardHw : pageBackHw;
+    case Button::PageForward: return (inverted || landscapeCW) ? pageBackHw : pageForwardHw;
   }
-
-  return false;
+  return HalGPIO::BTN_BACK;  // unreachable: switch is exhaustive
 }
+
+bool MappedInputManager::mapButton(const Button button, bool (HalGPIO::*fn)(uint8_t) const) const {
+  return (gpio.*fn)(hardwareIndexFor(button));
+}
+
+void MappedInputManager::injectPageForward() { gpio.injectPress(hardwareIndexFor(Button::PageForward)); }
+void MappedInputManager::injectPageBack() { gpio.injectPress(hardwareIndexFor(Button::PageBack)); }
 
 bool MappedInputManager::wasPressed(const Button button) const { return mapButton(button, &HalGPIO::wasPressed); }
 

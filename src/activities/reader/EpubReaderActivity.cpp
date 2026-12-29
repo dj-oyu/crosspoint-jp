@@ -1,5 +1,6 @@
 #include "EpubReaderActivity.h"
 
+#include <Bench.h>
 #include <Epub/InlineImage.h>
 #include <Epub/Page.h>
 #include <Epub/blocks/TextBlock.h>
@@ -678,6 +679,8 @@ void EpubReaderActivity::render(RenderLock&& lock) {
   if (!epub) {
     return;
   }
+  // [BENCH] section load + page draw on every exit path.
+  bench::Timer renderTimer("EpubReader render");
 
   // edge case handling for sub-zero spine index
   if (currentSpineIndex < 0) {

@@ -1,3 +1,5 @@
+#include <Bench.h>
+
 #include "TxtReaderActivity.h"
 
 #include <FontCacheManager.h>
@@ -22,7 +24,7 @@ namespace {
 constexpr size_t CHUNK_SIZE = 8 * 1024;  // 8KB chunk for reading
 // Cache file magic and version
 constexpr uint32_t CACHE_MAGIC = 0x54585449;  // "TXTI"
-constexpr uint8_t CACHE_VERSION = 3;          // Increment when cache format changes
+constexpr uint8_t CACHE_VERSION = 4;  // Bump: Markdown display lines          // Increment when cache format changes
 }  // namespace
 
 void TxtReaderActivity::onEnter() {
@@ -108,6 +110,7 @@ void TxtReaderActivity::initializeReader() {
 
   // Store current settings for cache validation
   cachedFontId = SETTINGS.getReaderFontId(false);
+  isMarkdownFile = txt && MarkdownLine::isMarkdownPath(txt->getPath());
   cachedScreenMargin = SETTINGS.horizontal.screenMargin;
   cachedParagraphAlignment = SETTINGS.horizontal.paragraphAlignment;
 
@@ -130,6 +133,15 @@ void TxtReaderActivity::initializeReader() {
   if (linesPerPage < 1) linesPerPage = 1;
 
   LOG_DBG("TRS", "Viewport: %dx%d, lines per page: %d", viewportWidth, viewportHeight, linesPerPage);
+  // [BENCH] open cost: XHTML cache validation/build + page-index load/build.
+  bench::Timer openTimer("TxtReader open");
+
+  // Convert .txt/.md to cached XHTML (TxtToHtml, version-tagged) so the
+  // converted form is ready for any XHTML renderer; paging itself still reads
+  // the raw source so Japanese layout handling is unchanged.
+  if (txt) {
+    txt->ensureHtmlCache();
+  }
 
   // Try to load cached page index first
   if (!loadPageIndexCache()) {
@@ -146,6 +158,7 @@ void TxtReaderActivity::initializeReader() {
 }
 
 void TxtReaderActivity::buildPageIndex() {
+  bench::Timer indexTimer("TxtReader buildPageIndex");
   pageOffsets.clear();
   pageOffsets.push_back(0);  // First page starts at offset 0
 
@@ -157,7 +170,7 @@ void TxtReaderActivity::buildPageIndex() {
   GUI.drawPopup(renderer, tr(STR_INDEXING));
 
   while (offset < fileSize) {
-    std::vector<std::string> tempLines;
+    std::vector<DisplayLine> tempLines;
     size_t nextOffset = offset;
 
     if (!loadPageAtOffset(offset, tempLines, nextOffset)) {
@@ -184,7 +197,7 @@ void TxtReaderActivity::buildPageIndex() {
   LOG_DBG("TRS", "Built page index: %d pages", totalPages);
 }
 
-bool TxtReaderActivity::loadPageAtOffset(size_t offset, std::vector<std::string>& outLines, size_t& nextOffset) {
+bool TxtReaderActivity::loadPageAtOffset(size_t offset, std::vector<DisplayLine>& outLines, size_t& nextOffset) {
   outLines.clear();
   const size_t fileSize = txt->getFileSize();
 
@@ -205,6 +218,14 @@ bool TxtReaderActivity::loadPageAtOffset(size_t offset, std::vector<std::string>
     return false;
   }
   buffer[chunkSize] = '\0';
+  isMarkdownFile = txt && MarkdownLine::isMarkdownPath(txt->getPath());
+  if (isMarkdownFile) {
+    markdownProcessor.reset();
+  }
+  const uint8_t fontStyleMask = isMarkdownFile
+                                    ? static_cast<uint8_t>((1u << EpdFontFamily::REGULAR) | (1u << EpdFontFamily::BOLD))
+                                    : static_cast<uint8_t>(1u << EpdFontFamily::REGULAR);
+  renderer.ensureSdCardFontReady(cachedFontId, reinterpret_cast<const char*>(buffer), fontStyleMask);
 
   // Parse lines from buffer
   size_t pos = 0;
@@ -233,6 +254,19 @@ bool TxtReaderActivity::loadPageAtOffset(size_t offset, std::vector<std::string>
 
     // Extract line content for display (without CR/LF)
     std::string line(reinterpret_cast<char*>(buffer + pos), displayLen);
+    EpdFontFamily::Style lineStyle = EpdFontFamily::REGULAR;
+    int lineIndentPx = 0;
+    if (isMarkdownFile) {
+      auto transformed = markdownProcessor.process(line);
+      if (transformed.skip) {
+        pos = lineEnd + 1;
+        continue;
+      }
+      line = std::move(transformed.text);
+      lineStyle = transformed.style == MarkdownLine::Style::Bold ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR;
+      lineIndentPx = transformed.indentPx;
+    }
+    const int effectiveWidth = std::max(1, viewportWidth - lineIndentPx);
 
     // Track position within this source line (in bytes from pos)
     size_t lineBytePos = 0;
@@ -241,32 +275,74 @@ bool TxtReaderActivity::loadPageAtOffset(size_t offset, std::vector<std::string>
     // then continue with wrapping when needed.
     do {
       if (line.empty()) {
-        outLines.emplace_back();
+        outLines.push_back(DisplayLine{line, lineStyle, lineIndentPx});
         break;
       }
 
-      int lineWidth = renderer.getTextWidth(cachedFontId, line.c_str());
+      int lineWidth = renderer.getTextAdvanceX(cachedFontId, line.c_str(), lineStyle);
 
-      if (lineWidth <= viewportWidth) {
-        outLines.push_back(line);
+      if (lineWidth <= effectiveWidth) {
+        outLines.push_back(DisplayLine{line, lineStyle, lineIndentPx});
         lineBytePos = displayLen;  // Consumed entire display content
         line.clear();
         break;
       }
 
-      // Find break point
-      size_t breakPos = line.length();
-      while (breakPos > 0 && renderer.getTextWidth(cachedFontId, line.substr(0, breakPos).c_str()) > viewportWidth) {
-        // Try to break at space
-        size_t spacePos = line.rfind(' ', breakPos - 1);
-        if (spacePos != std::string::npos && spacePos > 0) {
-          breakPos = spacePos;
-        } else {
-          // Break at character boundary for UTF-8
-          breakPos--;
-          // Make sure we don't break in the middle of a UTF-8 sequence
-          while (breakPos > 0 && (line[breakPos] & 0xC0) == 0x80) {
-            breakPos--;
+      // Find break point via binary search over UTF-8 codepoint boundaries
+      // (O(log N) getTextWidth calls instead of the previous O(N^2) scan).
+      std::vector<size_t> boundaries;
+      boundaries.reserve(line.size());
+      for (size_t i = 0; i < line.size();) {
+        const auto lead = static_cast<unsigned char>(line[i]);
+        size_t len = 1;
+        if (lead >= 0xC2 && lead <= 0xDF) {
+          len = 2;
+        } else if (lead >= 0xE0 && lead <= 0xEF) {
+          len = 3;
+        } else if (lead >= 0xF0 && lead <= 0xF4) {
+          len = 4;
+        }
+        bool valid = true;
+        for (size_t k = 1; k < len; ++k) {
+          if (i + k >= line.size() || (static_cast<unsigned char>(line[i + k]) & 0xC0) != 0x80) {
+            valid = false;
+            break;
+          }
+        }
+        if (!valid) len = 1;
+        i += len;
+        boundaries.push_back(i);
+      }
+
+      // Largest prefix that fits; fall back to at least one codepoint.
+      size_t breakPos = boundaries.empty() ? 1 : boundaries.front();
+      if (!boundaries.empty()) {
+        size_t best = 0;
+        size_t lo = 0;
+        size_t hi = boundaries.size() - 1;
+        while (lo <= hi) {
+          const size_t mid = lo + (hi - lo) / 2;
+          if (renderer.getTextAdvanceX(cachedFontId, line.substr(0, boundaries[mid]).c_str(), lineStyle) <= effectiveWidth) {
+            best = mid;
+            if (mid == boundaries.size() - 1) break;
+            lo = mid + 1;
+          } else {
+            if (mid == 0) break;
+            hi = mid - 1;
+          }
+        }
+        breakPos = boundaries[best];
+      }
+
+      // Preserve English word wrap: if the break lands mid-word (ASCII
+      // printable on both sides), back up to the last space in the prefix.
+      if (breakPos < line.size() && breakPos > 0) {
+        const auto nextChar = static_cast<unsigned char>(line[breakPos]);
+        const auto prevChar = static_cast<unsigned char>(line[breakPos - 1]);
+        if (nextChar > 0x20 && nextChar < 0x7F && prevChar > 0x20 && prevChar < 0x7F) {
+          const size_t spacePos = line.rfind(' ', breakPos - 1);
+          if (spacePos != std::string::npos && spacePos > 0) {
+            breakPos = spacePos;
           }
         }
       }
@@ -275,7 +351,7 @@ bool TxtReaderActivity::loadPageAtOffset(size_t offset, std::vector<std::string>
         breakPos = 1;
       }
 
-      outLines.push_back(line.substr(0, breakPos));
+      outLines.push_back(DisplayLine{line.substr(0, breakPos), lineStyle, lineIndentPx});
 
       // Skip space at break point
       size_t skipChars = breakPos;
@@ -320,6 +396,8 @@ void TxtReaderActivity::render(RenderLock&&) {
   if (!txt) {
     return;
   }
+  // [BENCH] page load + draw on every exit path.
+  bench::Timer renderTimer("TxtReader render");
 
   // Initialize reader if not done
   if (!initialized) {
@@ -354,29 +432,29 @@ void TxtReaderActivity::renderPage() {
   const int baseLineHeight = renderer.getLineHeight(cachedFontId);
   const int lineHeight =
       std::max(1, static_cast<int>(baseLineHeight * SETTINGS.getReaderLineCompression(false) + 0.5f));
-  const int contentWidth = viewportWidth;
 
   // Render text lines with alignment
   auto renderLines = [&]() {
     int y = cachedOrientedMarginTop;
     for (const auto& line : currentPageLines) {
-      if (!line.empty()) {
-        int x = cachedOrientedMarginLeft;
+      if (!line.text.empty()) {
+        int x = cachedOrientedMarginLeft + line.indentPx;
+        const int contentWidth = std::max(1, viewportWidth - line.indentPx);
 
         // Apply text alignment
         switch (cachedParagraphAlignment) {
           case CrossPointSettings::LEFT_ALIGN:
           default:
-            // x already set to left margin
+            // x already set to left margin (+ indent)
             break;
           case CrossPointSettings::CENTER_ALIGN: {
-            int textWidth = renderer.getTextWidth(cachedFontId, line.c_str());
-            x = cachedOrientedMarginLeft + (contentWidth - textWidth) / 2;
+            int textWidth = renderer.getTextWidth(cachedFontId, line.text.c_str(), line.style);
+            x = cachedOrientedMarginLeft + line.indentPx + (contentWidth - textWidth) / 2;
             break;
           }
           case CrossPointSettings::RIGHT_ALIGN: {
-            int textWidth = renderer.getTextWidth(cachedFontId, line.c_str());
-            x = cachedOrientedMarginLeft + contentWidth - textWidth;
+            int textWidth = renderer.getTextWidth(cachedFontId, line.text.c_str(), line.style);
+            x = cachedOrientedMarginLeft + line.indentPx + contentWidth - textWidth;
             break;
           }
           case CrossPointSettings::JUSTIFIED:
@@ -385,7 +463,7 @@ void TxtReaderActivity::renderPage() {
             break;
         }
 
-        renderer.drawText(cachedFontId, x, y, line.c_str());
+        renderer.drawText(cachedFontId, x, y, line.text.c_str(), true, line.style);
       }
       y += lineHeight;
     }

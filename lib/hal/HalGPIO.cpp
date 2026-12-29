@@ -301,6 +301,17 @@ void HalGPIO::logX3DisplayProbeDiag() const {
 }
 
 void HalGPIO::update() {
+  for (uint8_t i = 0; i < kButtonCount; i++) {
+    injectedWasPressed[i] = false;
+    injectedWasReleased[i] = false;
+  }
+  for (uint8_t i = 0; i < kButtonCount; i++) {
+    if (injectedReleasePending[i]) {
+      injectedReleasePending[i] = false;
+      injectedDown[i] = false;
+      injectedWasReleased[i] = true;
+    }
+  }
   inputMgr.update();
   const bool connected = isUsbConnected();
   usbStateChanged = (connected != lastUsbConnected);
@@ -309,15 +320,47 @@ void HalGPIO::update() {
 
 bool HalGPIO::wasUsbStateChanged() const { return usbStateChanged; }
 
-bool HalGPIO::isPressed(uint8_t buttonIndex) const { return inputMgr.isPressed(buttonIndex); }
+void HalGPIO::injectPress(uint8_t buttonIndex) {
+  if (buttonIndex >= kButtonCount) return;
+  injectedDown[buttonIndex] = true;
+  injectedWasPressed[buttonIndex] = true;
+  injectedWasReleased[buttonIndex] = false;
+  injectedReleasePending[buttonIndex] = true;
+}
 
-bool HalGPIO::wasPressed(uint8_t buttonIndex) const { return inputMgr.wasPressed(buttonIndex); }
+void HalGPIO::injectRelease(uint8_t buttonIndex) {
+  if (buttonIndex >= kButtonCount) return;
+  injectedDown[buttonIndex] = false;
+  injectedWasPressed[buttonIndex] = false;
+  injectedWasReleased[buttonIndex] = true;
+  injectedReleasePending[buttonIndex] = false;
+}
 
-bool HalGPIO::wasAnyPressed() const { return inputMgr.wasAnyPressed(); }
+bool HalGPIO::isPressed(uint8_t buttonIndex) const {
+  return (buttonIndex < kButtonCount && injectedDown[buttonIndex]) || inputMgr.isPressed(buttonIndex);
+}
 
-bool HalGPIO::wasReleased(uint8_t buttonIndex) const { return inputMgr.wasReleased(buttonIndex); }
+bool HalGPIO::wasPressed(uint8_t buttonIndex) const {
+  return (buttonIndex < kButtonCount && injectedWasPressed[buttonIndex]) || inputMgr.wasPressed(buttonIndex);
+}
 
-bool HalGPIO::wasAnyReleased() const { return inputMgr.wasAnyReleased(); }
+bool HalGPIO::wasAnyPressed() const {
+  for (uint8_t i = 0; i < kButtonCount; i++) {
+    if (injectedWasPressed[i]) return true;
+  }
+  return inputMgr.wasAnyPressed();
+}
+
+bool HalGPIO::wasReleased(uint8_t buttonIndex) const {
+  return (buttonIndex < kButtonCount && injectedWasReleased[buttonIndex]) || inputMgr.wasReleased(buttonIndex);
+}
+
+bool HalGPIO::wasAnyReleased() const {
+  for (uint8_t i = 0; i < kButtonCount; i++) {
+    if (injectedWasReleased[i]) return true;
+  }
+  return inputMgr.wasAnyReleased();
+}
 
 unsigned long HalGPIO::getHeldTime() const { return inputMgr.getHeldTime(); }
 

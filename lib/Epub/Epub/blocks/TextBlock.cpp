@@ -83,9 +83,11 @@ void TextBlock::render(GfxRenderer& renderer, const int fontId, const int x, con
     }
   }
 
+  const bool scanning = renderer.isPrewarmScanning();
+
   // Compute column width once for Sideways/TateChuYoko centering
   int columnWidth = 0;
-  if (isVertical) {
+  if (isVertical && !scanning) {
     // Use advance of CJK reference character "一" (U+4E00) as column width
     columnWidth = renderer.getTextAdvanceX(effectiveFontId, "\xe4\xb8\x80", EpdFontFamily::REGULAR);
     if (columnWidth <= 0) columnWidth = renderer.getLineHeight(effectiveFontId);
@@ -159,9 +161,13 @@ void TextBlock::render(GfxRenderer& renderer, const int fontId, const int x, con
         }
         if (allDigits && asciiCount <= 2) {
           // TateChuYoko: draw horizontally, centered in the column
-          const int textW = renderer.getTextAdvanceX(wordFontId, w, currentStyle);
-          const int centerOffset = (columnWidth - textW) / 2;
-          renderer.drawText(wordFontId, wx + centerOffset, wy, w, true, currentStyle);
+          if (scanning) {
+            renderer.drawText(wordFontId, 0, 0, w, true, currentStyle);
+          } else {
+            const int textW = renderer.getTextAdvanceX(wordFontId, w, currentStyle);
+            const int centerOffset = (columnWidth - textW) / 2;
+            renderer.drawText(wordFontId, wx + centerOffset, wy, w, true, currentStyle);
+          }
         } else {
           // Sideways: draw rotated 90° CW, centered in the column.
           // Gap asymmetry: CJK rendering adds ascender offset (~11px from cell top
@@ -177,6 +183,9 @@ void TextBlock::render(GfxRenderer& renderer, const int fontId, const int x, con
       renderer.drawText(wordFontId, wordX, y + scriptYOffset, words[i].c_str(), true, currentStyle);
       // 横書きルビ描画
       if (rubyFontId != 0 && i < rubyTexts.size() && !rubyTexts[i].empty()) {
+        if (scanning) {
+          renderer.drawText(rubyFontId, 0, 0, rubyTexts[i].c_str(), true, EpdFontFamily::REGULAR);
+        } else {
         const int baseWidth = renderer.getTextAdvanceX(wordFontId, words[i].c_str(), currentStyle);
         const int rubyWidth = renderer.getTextWidth(rubyFontId, rubyTexts[i].c_str(), EpdFontFamily::REGULAR);
         // 親文字の中央に置く（中付き）。ルビが親文字より長いときは前後の文字にかぶせる
@@ -190,9 +199,10 @@ void TextBlock::render(GfxRenderer& renderer, const int fontId, const int x, con
         }
         const int rubyY = y - renderer.getLineHeight(rubyFontId) - 1;
         renderer.drawText(rubyFontId, rubyX, rubyY, rubyTexts[i].c_str(), true, EpdFontFamily::REGULAR);
+        }
       }
 
-      if ((currentStyle & EpdFontFamily::UNDERLINE) != 0) {
+      if ((currentStyle & EpdFontFamily::UNDERLINE) != 0 && !scanning) {
         const std::string& w = words[i];
         const int fullWordWidth = renderer.getTextWidth(wordFontId, w.c_str(), currentStyle);
         // y is the top of the text line; add ascender to reach baseline, then offset 2px below
@@ -220,7 +230,7 @@ void TextBlock::render(GfxRenderer& renderer, const int fontId, const int x, con
   // Suppressed in vertical mode: horizontal lines are inappropriate for tategaki.
   // コードブロックの枠線。行ごとに左右の縦線を引き、先頭行と最終行で上辺・下辺を閉じる。
   // 縦書きでは横組み用の枠になってしまうので描かない（drawSeparatorBelow と同じ扱い）。
-  if (blockStyle.frameEdges != 0 && viewportWidth > 0 && !isVertical) {
+  if (blockStyle.frameEdges != 0 && viewportWidth > 0 && !isVertical && !scanning) {
     const int frameTop = y;
     const int frameHeight =
         blockStyle.frameHeight > 0 ? blockStyle.frameHeight : renderer.getLineHeight(effectiveFontId);
@@ -239,7 +249,7 @@ void TextBlock::render(GfxRenderer& renderer, const int fontId, const int x, con
     }
   }
 
-  if (blockStyle.drawSeparatorBelow && viewportWidth > 0 && !isVertical) {
+  if (blockStyle.drawSeparatorBelow && viewportWidth > 0 && !isVertical && !scanning) {
     const int separatorY = y + renderer.getLineHeight(effectiveFontId) + 2;
     // ビューポート（余白を除いた描画領域）の幅いっぱいに引く。以前は画面左端の 0 から
     // 引いていたので、左が余白にはみ出し右が余白の手前で終わる非対称な線になっていた。

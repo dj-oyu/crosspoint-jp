@@ -59,6 +59,10 @@ class ZipFile {
   bool isOpen() const { return !!file; }
   bool open();
   bool close();
+  // Restart a central-directory member search from the first entry.
+  // Needed when a previously-used search cursor sits past the target
+  // entry; loadFileStatSlim() wraps around, so this is only an optimisation.
+  void restartMemberSearch() { lastCentralDirPosValid = false; }
   bool loadAllFileStatSlims();
   bool getInflatedFileSize(const char* filename, size_t* size);
   // Batch lookup: scan ZIP central dir once and fill sizes for matching targets.
