@@ -128,7 +128,7 @@ class GfxRenderer {
   void removeFont(int fontId) { fontMap.erase(fontId); }
   void setFontCacheManager(FontCacheManager* m) { fontCacheManager_ = m; }
   FontCacheManager* getFontCacheManager() const { return fontCacheManager_; }
-  bool isPrewarmScanning() const { return fontCacheManager_ != nullptr && fontCacheManager_->isScanning(); }
+  bool isPrewarmScanning() const;
   const std::map<int, EpdFontFamily>& getFontMap() const { return fontMap; }
   void registerSdCardFont(int fontId, SdCardFont* font) { sdCardFonts_[fontId] = font; }
   void unregisterSdCardFont(int fontId) { sdCardFonts_.erase(fontId); }
