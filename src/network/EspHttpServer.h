@@ -116,7 +116,7 @@ class EspHttpServer {
     std::function<void()> uploadHandler;
   };
 
-  static esp_err_t dispatchCallback(httpd_req_t* req, void* arg);
+  static esp_err_t dispatchCallback(httpd_req_t* req);
   void dispatch(httpd_req_t* req);
   void applyStatusAndType(int code, const char* contentType);
   static const char* statusText(int code);
@@ -137,6 +137,7 @@ class EspHttpServer {
   std::vector<std::pair<String, String>> args_;
   String plainBody_;
   size_t contentLength_ = CONTENT_LENGTH_UNKNOWN;
+  bool contentLengthSet_ = false;
   String contentLengthStr_;
   std::vector<std::pair<String, String>> pendingHeaders_;
   HTTPUpload upload_;

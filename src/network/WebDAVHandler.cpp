@@ -689,7 +689,7 @@ void WebDAVHandler::handleUnlock(EspHttpServer& s) {
 
 String WebDAVHandler::getRequestPath(EspHttpServer& s) const {
   String uri = s.uri();
-  String decoded = HttpRequestParser::urlDecode(uri.c_str(), false);
+  String decoded(HttpRequestParser::urlDecode(uri.c_str(), false).c_str());
 
   // Normalize using FsHelpers
   std::string normalized = FsHelpers::normalisePath(decoded.c_str());
@@ -722,7 +722,7 @@ String WebDAVHandler::getDestinationPath(EspHttpServer& s) const {
     }
   }
 
-  String decoded = HttpRequestParser::urlDecode(dest.c_str(), false);
+  String decoded(HttpRequestParser::urlDecode(dest.c_str(), false).c_str());
   std::string normalized = FsHelpers::normalisePath(decoded.c_str());
   String result = normalized.c_str();
 

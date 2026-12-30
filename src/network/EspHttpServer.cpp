@@ -23,7 +23,7 @@ void EspHttpServer::begin() {
   if (httpd_start(&server_, &config) != ESP_OK || !server_) return;
   httpd_uri_t uri{};
   uri.uri = "/*";
-  uri.method = HTTP_ANY;
+  uri.method = static_cast<httpd_method_t>(HTTP_ANY);
   uri.handler = dispatchCallback;
   uri.user_ctx = this;
   httpd_register_uri_handler(server_, &uri);
@@ -92,6 +92,7 @@ String EspHttpServer::getHeaderRaw(const char* name) const {
 }
 
 void EspHttpServer::setContentLength(size_t len) {
+  contentLengthSet_ = true;
   contentLength_ = len;
   contentLengthStr_ = String(len);
 }
@@ -132,8 +133,9 @@ void EspHttpServer::applyStatusAndType(int code, const char* contentType) {
 void EspHttpServer::send(int code, const char* contentType, const String& content) {
   if (!req_) return;
   applyStatusAndType(code, contentType);
-  const bool chunked = contentLength_ == CONTENT_LENGTH_UNKNOWN ||
-                       (content.isEmpty() && contentLength_ > 0 && code == 200 && method_ != HTTP_HEAD);
+  const bool chunked =
+      (contentLengthSet_ && contentLength_ == CONTENT_LENGTH_UNKNOWN) ||
+      (contentLengthSet_ && contentLength_ > 0 && content.isEmpty() && code == 200 && method_ != HTTP_HEAD);
   if (chunked) {
     chunkedMode_ = true;
     if (!content.isEmpty()) {
@@ -141,7 +143,7 @@ void EspHttpServer::send(int code, const char* contentType, const String& conten
     }
     return;
   }
-  if (contentLength_ != CONTENT_LENGTH_UNKNOWN) {
+  if (contentLengthSet_ && contentLength_ != CONTENT_LENGTH_UNKNOWN) {
     httpd_resp_set_hdr(req_, "Content-Length", contentLengthStr_.c_str());
   }
   httpd_resp_send(req_, content.c_str(), content.length());
@@ -186,8 +188,8 @@ void EspHttpServer::sendContent(const char* buf, size_t len) {
   }
 }
 
-esp_err_t EspHttpServer::dispatchCallback(httpd_req_t* req, void* arg) {
-  auto* self = static_cast<EspHttpServer*>(arg);
+esp_err_t EspHttpServer::dispatchCallback(httpd_req_t* req) {
+  auto* self = req ? static_cast<EspHttpServer*>(req->user_ctx) : nullptr;
   if (self) self->dispatch(req);
   return ESP_OK;
 }
@@ -200,12 +202,13 @@ void EspHttpServer::dispatch(httpd_req_t* req) {
   plainBody_ = String("");
   pendingHeaders_.clear();
   contentLength_ = CONTENT_LENGTH_UNKNOWN;
+  contentLengthSet_ = false;
   contentLengthStr_ = String("");
   responseSent_ = false;
   chunkedMode_ = false;
   chunkedEnded_ = false;
   upload_ = HTTPUpload{};
-  method_ = req ? req->method : HTTP_GET;
+  method_ = req ? static_cast<HTTPMethod>(req->method) : HTTP_GET;
 
   if (!req) return;
 
@@ -237,7 +240,7 @@ void EspHttpServer::dispatch(httpd_req_t* req) {
       bool fileStarted = false;
       bool fileEnded = false;
       bool aborted = false;
-      parser.onFileStart = [this, &fileStarted](const std::string& filename) {
+      parser.onFileStart = [this, &fileStarted, matched, contentLen](const std::string& filename) {
         fileStarted = true;
         upload_.status = UPLOAD_FILE_START;
         upload_.filename = String(filename.c_str());
@@ -245,28 +248,30 @@ void EspHttpServer::dispatch(httpd_req_t* req) {
         upload_.totalSize = contentLen;
         if (matched->uploadHandler) matched->uploadHandler();
       };
-      parser.onFileData = [this](const uint8_t* data, size_t len) {
+      parser.onFileData = [this, matched, contentLen](const uint8_t* data, size_t len) {
         upload_.status = UPLOAD_FILE_WRITE;
         upload_.buf = data;
         upload_.currentSize = len;
         upload_.totalSize = contentLen;
         if (matched->uploadHandler) matched->uploadHandler();
       };
-      parser.onFileEnd = [this, &fileEnded]() {
+      parser.onFileEnd = [this, &fileEnded, matched, contentLen]() {
         fileEnded = true;
         upload_.status = UPLOAD_FILE_END;
         upload_.currentSize = 0;
         upload_.totalSize = contentLen;
         if (matched->uploadHandler) matched->uploadHandler();
       };
-      uint8_t buf[kBodyChunkSize];
+      char buf[kBodyChunkSize];
       size_t remaining = contentLen;
       while (remaining > 0) {
-        const int toRead = static_cast<int>(std::min<size_t>(sizeof(buf), remaining));
+        const size_t toRead = std::min<size_t>(sizeof(buf), remaining);
         const int n = httpd_req_recv(req, buf, toRead);
         if (n > 0) {
           parser.feed(buf, static_cast<size_t>(n));
           remaining -= static_cast<size_t>(n);
+        } else if (n == HTTPD_SOCK_ERR_TIMEOUT) {
+          continue;
         } else {
           aborted = true;
           break;
@@ -312,20 +317,22 @@ void EspHttpServer::dispatch(httpd_req_t* req) {
         raw.currentSize = 0;
         raw.totalSize = contentLen;
         handler->raw(*this, uri_, raw);
-        uint8_t buf[kBodyChunkSize];
+        char buf[kBodyChunkSize];
         size_t remaining = contentLen;
         bool aborted = false;
         while (remaining > 0) {
-          const int toRead = static_cast<int>(std::min<size_t>(sizeof(buf), remaining));
+          const size_t toRead = std::min<size_t>(sizeof(buf), remaining);
           const int n = httpd_req_recv(req, buf, toRead);
           if (n > 0) {
             HTTPRaw chunk;
             chunk.status = RAW_WRITE;
-            chunk.buf = buf;
+            chunk.buf = reinterpret_cast<const uint8_t*>(buf);
             chunk.currentSize = static_cast<size_t>(n);
             chunk.totalSize = contentLen;
             handler->raw(*this, uri_, chunk);
             remaining -= static_cast<size_t>(n);
+          } else if (n == HTTPD_SOCK_ERR_TIMEOUT) {
+            continue;
           } else {
             aborted = true;
             break;
