@@ -598,3 +598,190 @@ pub fn convert_run(txt_len : Int, title_len : Int, uid_len : Int) -> Int {
 pub fn out_get(i : Int) -> Int {
   g_out.val[i].to_int()
 }
+
+// ============================================================
+// XTC 1-bit Page Dithering (O(N) 256-bin histogram autocontrast +
+// 1.3x contrast + Floyd-Steinberg + MSB-first XTG bit-packing)
+// Input in g_in: w * h * 4 RGBA bytes. Output in g_out: ((w+7)/8) * h bytes.
+// ============================================================
+
+pub fn xtc_dither_run(w : Int, h : Int) -> Int {
+  let n = w * h
+  if n <= 0 || g_in.val.length() < n * 4 {
+    g_out.val = Bytes::make(0, b'\x00')
+    return 0
+  }
+  let src = g_in.val
+  // 256-bin histogram (packed as 4-byte LE ints in FixedArray[Byte] to avoid Array[Int] monomorphization)
+  let hist = FixedArray::make(256 * 4, b'\x00')
+  let gray = FixedArray::make(n * 2, b'\x00') // signed 16-bit fixed-point (value * 16)
+  for i = 0; i < n; i = i + 1 {
+    let p = i * 4
+    let luma = (src[p].to_int() * 77 + src[p + 1].to_int() * 150 + src[p + 2].to_int() * 29) >> 8
+    let hp = luma * 4
+    let cnt = get_i32(hist, hp) + 1
+    hist[hp] = (cnt & 0xFF).to_byte()
+    hist[hp + 1] = ((cnt >> 8) & 0xFF).to_byte()
+    hist[hp + 2] = ((cnt >> 16) & 0xFF).to_byte()
+    hist[hp + 3] = ((cnt >> 24) & 0xFF).to_byte()
+    gray[i * 2] = luma.to_byte()
+  }
+
+  // 1% cutoff lo / hi from histogram (O(256) instead of O(N log N) sort!)
+  let cut = n / 100
+  let mut lo = 0
+  let mut acc = 0
+  for b = 0; b < 256; b = b + 1 {
+    acc += get_i32(hist, b * 4)
+    if acc > cut { lo = b; break }
+  }
+  let mut hi = 255
+  acc = 0
+  for b = 255; b >= 0; b = b - 1 {
+    acc += get_i32(hist, b * 4)
+    if acc > cut { hi = b; break }
+  }
+  let span = if hi > lo { hi - lo } else { 1 }
+
+  // Apply autocontrast + 1.3x contrast around 128, store as signed 16-bit (val * 16)
+  for i = 0; i < n; i = i + 1 {
+    let mut v = gray[i * 2].to_int()
+    if hi > lo {
+      v = ((v - lo) * 255) / span
+      if v < 0 { v = 0 } else if v > 255 { v = 255 }
+    }
+    v = ((v - 128) * 13) / 10 + 128
+    if v < 0 { v = 0 } else if v > 255 { v = 255 }
+    let fp = v * 16
+    gray[i * 2] = (fp & 0xFF).to_byte()
+    gray[i * 2 + 1] = ((fp >> 8) & 0xFF).to_byte()
+  }
+
+  // Floyd-Steinberg dithering + direct MSB-first XTG 1-bit packing
+  let bpr = (w + 7) >> 3
+  let out = FixedArray::make(bpr * h, b'\x00')
+  fn get_s16(a : FixedArray[Byte], idx : Int) -> Int {
+    let v = a[idx * 2].to_int() | (a[idx * 2 + 1].to_int() << 8)
+    if v >= 32768 { v - 65536 } else { v }
+  }
+  fn add_s16(a : FixedArray[Byte], idx : Int, delta : Int) -> Unit {
+    let nv = get_s16(a, idx) + delta
+    let u = nv & 0xFFFF
+    a[idx * 2] = (u & 0xFF).to_byte()
+    a[idx * 2 + 1] = ((u >> 8) & 0xFF).to_byte()
+  }
+
+  for y = 0; y < h; y = y + 1 {
+    let row = y * w
+    let orow = y * bpr
+    for x = 0; x < w; x = x + 1 {
+      let idx = row + x
+      let old_fp = get_s16(gray, idx)
+      let is_white = old_fp >= 2048 // 128 * 16
+      if is_white {
+        let bi = orow + (x >> 3)
+        out[bi] = (out[bi].to_int() | (1 << (7 - (x & 7)))).to_byte()
+      }
+      let new_fp = if is_white { 4080 } else { 0 } // 255 * 16
+      let err = (old_fp - new_fp) >> 4 // divide by 16 for FS weights
+      if x + 1 < w { add_s16(gray, idx + 1, err * 7) }
+      if y + 1 < h {
+        let nrow = idx + w
+        if x > 0 { add_s16(gray, nrow - 1, err * 3) }
+        add_s16(gray, nrow, err * 5)
+        if x + 1 < w { add_s16(gray, nrow + 1, err) }
+      }
+    }
+  }
+  g_in.val = FixedArray::make(0, b'\x00')
+  g_out.val = Bytes::makei(bpr * h, fn(i) { out[i] })
+  bpr * h
+}
+
+// ============================================================
+// EPUB SVG Cover & SVG-Wrapped Image Unwrapper (UTF-8 streaming)
+// ============================================================
+
+fn find_href_val(b : Bytes, lo : Int, hi : Int) -> Int {
+  // Returns start of href value (g_rest.val = end), or -1
+  let mut p = find_b(b, lo, hi, b"xlink:href=")
+  let mut key_len = 11
+  if p < 0 {
+    p = find_b(b, lo, hi, b"href=")
+    key_len = 5
+  }
+  if p < 0 { return -1 }
+  let qpos = p + key_len
+  if qpos >= hi { return -1 }
+  let q = b[qpos]
+  if q != b'"' && q != b'\'' { return -1 }
+  let mut end = qpos + 1
+  while end < hi && b[end] != q { end += 1 }
+  if end >= hi || end == qpos + 1 { return -1 }
+  g_rest.val = end
+  qpos + 1
+}
+
+// Returns output length (>0 if fixed), or 0 if unchanged.
+pub fn fix_svg_cover_run(len : Int) -> Int {
+  let b = Bytes::makei(len, fn(i) { g_in.val[i] })
+  let has_svg = find_b(b, 0, len, b"<svg") >= 0
+  if !has_svg || find_b(b, 0, len, b"xlink:href") < 0 { return 0 }
+  let is_cov = find_b(b, 0, len, b"calibre:cover") >= 0 ||
+               find_b(b, 0, len, b"name=\"cover\"") >= 0 ||
+               find_b(b, 0, len, b"<title>Cover</title>") >= 0
+  if !is_cov { return 0 }
+  let hlo = find_href_val(b, 0, len)
+  if hlo < 0 { return 0 }
+  let hhi = g_rest.val
+  let out = buf_new(320 + (hhi - hlo))
+  put_bytes(out, b"<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\" lang=\"en\" xml:lang=\"en\">\n<head><meta content=\"text/html; charset=UTF-8\" http-equiv=\"default-style\"/><title>Cover</title></head>\n<body><section epub:type=\"cover\"><img style=\"max-width:100%;height:auto\" alt=\"Cover\" src=\"")
+  put_slice(out, b, hlo, hhi)
+  put_bytes(out, b"\"/></section></body>\n</html>")
+  g_out.val = Bytes::makei(out.n, fn(i) { out.d[i] })
+  out.n
+}
+
+// Replaces <svg...>...<image ...xlink:href="..."/>...</svg> with <img .../>
+// Returns output length (>0 if >=1 fixed), or 0 if unchanged.
+pub fn fix_svg_images_run(len : Int) -> Int {
+  let b = Bytes::makei(len, fn(i) { g_in.val[i] })
+  if find_b(b, 0, len, b"<svg") < 0 || find_b(b, 0, len, b"xlink:href") < 0 { return 0 }
+  let out = buf_new(len)
+  let mut pos = 0
+  let mut fixed = 0
+  while pos < len {
+    let s = find_b(b, pos, len, b"<svg")
+    if s < 0 {
+      put_slice(out, b, pos, len)
+      break
+    }
+    let e1 = find_b(b, s, len, b"</svg>")
+    let e2 = find_b(b, s, len, b"</svg:svg>")
+    let mut e = -1
+    let mut elen = 0
+    if e1 >= 0 && (e2 < 0 || e1 < e2) { e = e1; elen = 6 }
+    else if e2 >= 0 { e = e2; elen = 10 }
+    if e < 0 {
+      put_slice(out, b, pos, len)
+      break
+    }
+    let img_pos = find_b(b, s, e, b"image")
+    let hlo = if img_pos >= 0 { find_href_val(b, img_pos, e) } else { -1 }
+    if hlo >= 0 {
+      let hhi = g_rest.val
+      put_slice(out, b, pos, s)
+      put_bytes(out, b"<img style=\"max-width:100%;height:auto\" src=\"")
+      put_slice(out, b, hlo, hhi)
+      put_bytes(out, b"\" alt=\"\" />")
+      fixed += 1
+      pos = e + elen
+    } else {
+      put_slice(out, b, pos, e + elen)
+      pos = e + elen
+    }
+  }
+  if fixed == 0 { return 0 }
+  g_out.val = Bytes::makei(out.n, fn(i) { out.d[i] })
+  out.n
+}

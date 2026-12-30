@@ -1,8 +1,9 @@
-// 青空文庫形式 TXT → EPUB3 変換モジュール (MoonBit wasm-gc バックエンド)
+// 青空文庫形式 TXT → EPUB3 変換 + XTC ディザリング + SVG 修正 (MoonBit wasm-gc バックエンド)
 (function () {
   'use strict';
 
   var wasmPromise = null;
+  var wasmInst = null;
 
   function loadWasm() {
     if (!wasmPromise) {
@@ -12,7 +13,7 @@
           return r.arrayBuffer();
         })
         .then(function (buf) { return WebAssembly.instantiate(buf); })
-        .then(function (res) { return res.instance.exports; });
+        .then(function (res) { wasmInst = res.instance.exports; return wasmInst; });
     }
     return wasmPromise;
   }
@@ -42,6 +43,16 @@
     var s = '';
     for (var i = 0; i < 32; i++) s += Math.floor(Math.random() * 16).toString(16);
     return 'urn:uuid:' + s.slice(0, 8) + '-' + s.slice(8, 12) + '-' + s.slice(12, 16) + '-' + s.slice(16, 20) + '-' + s.slice(20, 32);
+  }
+
+  function runBytes(wasm, u8, fn) {
+    wasm.in_alloc(u8.length);
+    for (var i = 0; i < u8.length; i++) wasm.in_set(i, u8[i]);
+    var n = fn(u8.length);
+    if (n <= 0) return null;
+    var out = new Uint8Array(n);
+    for (var j = 0; j < n; j++) out[j] = wasm.out_get(j);
+    return out;
   }
 
   async function convertTxtToEpub(file, progressCallback) {
@@ -78,8 +89,27 @@
     };
   }
 
+  async function xtcDitherPage(rgba, w, h) {
+    var wasm = wasmInst || await loadWasm();
+    return runBytes(wasm, rgba, function () { return wasm.xtc_dither_run(w, h); });
+  }
+
+  function runSvgFixSync(content, exportName) {
+    if (!wasmInst) return null;
+    var u8 = new TextEncoder().encode(content);
+    var res = runBytes(wasmInst, u8, function (len) { return wasmInst[exportName](len); });
+    return res ? new TextDecoder('utf-8').decode(res) : null;
+  }
+
+  // Preload wasm in background so sync SVG fixers are ready immediately
+  if (typeof fetch === 'function') loadWasm().catch(function () {});
+
   window.AozoraEpub = {
+    loadWasm: loadWasm,
     decodeTxtAuto: decodeTxtAuto,
     convertTxtToEpub: convertTxtToEpub,
+    xtcDitherPage: xtcDitherPage,
+    fixSvgCover: function (c) { return runSvgFixSync(c, 'fix_svg_cover_run'); },
+    fixSvgImages: function (c) { return runSvgFixSync(c, 'fix_svg_images_run'); },
   };
 })();

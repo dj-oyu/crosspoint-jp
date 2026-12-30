@@ -1,8 +1,52 @@
 import os
 import re
 import gzip
+import shutil
+import subprocess
 
 SRC_DIR = "src"
+
+_ESBUILD_CMD = None
+
+
+def _get_esbuild_cmd():
+    global _ESBUILD_CMD
+    if _ESBUILD_CMD is not None:
+        return _ESBUILD_CMD
+    exe = shutil.which("esbuild")
+    if exe:
+        _ESBUILD_CMD = [exe]
+        return _ESBUILD_CMD
+    npx = shutil.which("npx") or shutil.which("npx.cmd")
+    if npx:
+        try:
+            r = subprocess.run([npx, "--no-install", "esbuild", "--version"],
+                               capture_output=True, timeout=5)
+            if r.returncode == 0:
+                _ESBUILD_CMD = [npx, "--no-install", "esbuild"]
+                return _ESBUILD_CMD
+        except Exception:
+            pass
+    _ESBUILD_CMD = []
+    return _ESBUILD_CMD
+
+
+def _esbuild_minify(code: str, loader: str):
+    cmd = _get_esbuild_cmd()
+    if not cmd:
+        return None
+    try:
+        r = subprocess.run(
+            cmd + [f"--loader={loader}", "--minify"],
+            input=code.encode("utf-8"),
+            capture_output=True,
+            timeout=15,
+        )
+        if r.returncode == 0 and r.stdout:
+            return r.stdout.decode("utf-8")
+    except Exception:
+        pass
+    return None
 
 _REGEX_KEYWORDS = frozenset({
     "return", "typeof", "case", "delete", "void", "in", "of", "instanceof",
@@ -310,7 +354,7 @@ def sanitize_identifier(name: str) -> str:
 def main():
     for root, _, files in os.walk(SRC_DIR):
         for file in files:
-            if file.endswith(".html") or file.endswith(".js") or file.endswith(".wasm"):
+            if file.endswith((".html", ".js", ".css", ".wasm")):
                 file_path = os.path.join(root, file)
                 if file.endswith(".wasm"):
                     with open(file_path, "rb") as f:
@@ -325,15 +369,19 @@ def main():
 
                     if file.endswith(".html"):
                         processed = minify_html(content)
+                        suffix = "Html"
+                    elif file.endswith(".css"):
+                        processed = _esbuild_minify(content, "css") or minify_css(content)
+                        suffix = "Css"
                     else:
-                        processed = minify_js(content)
+                        processed = _esbuild_minify(content, "js") or minify_js(content)
+                        suffix = "Js"
 
                     orig_len = len(content)
                     proc_len = len(processed)
                     # Compress with gzip (compresslevel 9 is maximum compression)
                     # IMPORTANT: we don't use brotli because Firefox doesn't support brotli with insecured context (only supported on HTTPS)
                     compressed = gzip.compress(processed.encode('utf-8'), compresslevel=9)
-                    suffix = "Html" if file.endswith(".html") else "Js"
 
                 # Create valid C identifier from filename
                 base_name = sanitize_identifier(f"{os.path.splitext(file)[0]}{suffix}")
