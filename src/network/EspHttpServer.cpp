@@ -165,7 +165,10 @@ void EspHttpServer::send(int code, const char* contentType, const String& conten
     }
     return;
   }
-  if (contentLengthSet_ && contentLength_ != CONTENT_LENGTH_UNKNOWN) {
+  // httpd_resp_send() automatically emits Content-Length; setting it manually
+  // via httpd_resp_set_hdr() produces a duplicate Content-Length header that
+  // strict HTTP/1.1 clients reject. Only add it explicitly for HEAD requests.
+  if (method_ == HTTP_HEAD && contentLengthSet_ && contentLength_ != CONTENT_LENGTH_UNKNOWN) {
     httpd_resp_set_hdr(req_, "Content-Length", contentLengthStr_.c_str());
   }
   httpd_resp_send(req_, content.c_str(), content.length());
@@ -175,8 +178,6 @@ void EspHttpServer::send(int code, const char* contentType, const String& conten
 void EspHttpServer::send_P(int code, const char* contentType, const char* content, size_t contentLength) {
   if (!req_ || !content) return;
   applyStatusAndType(code, contentType);
-  contentLengthStr_ = String(contentLength);
-  httpd_resp_set_hdr(req_, "Content-Length", contentLengthStr_.c_str());
   httpd_resp_send(req_, content, contentLength);
   responseSent_ = true;
   chunkedMode_ = false;
