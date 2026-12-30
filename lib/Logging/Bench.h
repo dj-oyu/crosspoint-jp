@@ -21,6 +21,7 @@
 
 #if defined(ARDUINO)
 #include <Arduino.h>
+#include <HalSerial.h>
 #include <HalSys.h>
 #endif
 
@@ -56,7 +57,7 @@ inline void emit(const char* line) {
   }
 #if defined(ARDUINO)
   else {
-    Serial.println(line);
+    HalSerial::println(line);
   }
 #else
   else {

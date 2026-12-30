@@ -1,54 +1,30 @@
 #include "HalTiltSensor.h"
 
-#include <Logging.h>
+#include <HalI2C.h>
 #include <HalSys.h>
+#include <Logging.h>
 
 HalTiltSensor halTiltSensor;  // Singleton instance
 
-bool HalTiltSensor::writeReg(uint8_t reg, uint8_t val) const {
-  Wire.beginTransmission(_i2cAddr);
-  Wire.write(reg);
-  Wire.write(val);
-  return Wire.endTransmission() == 0;
-}
+bool HalTiltSensor::writeReg(uint8_t reg, uint8_t val) const { return HalI2C::writeReg8(_i2cAddr, reg, val); }
 
-bool HalTiltSensor::readReg(uint8_t reg, uint8_t* val) const {
-  Wire.beginTransmission(_i2cAddr);
-  Wire.write(reg);
-  if (Wire.endTransmission(false) != 0) {
-    return false;
-  }
-  Wire.requestFrom(_i2cAddr, (uint8_t)1);
-  if (Wire.available() < 1) {
-    return false;
-  }
-  *val = Wire.read();
-  return true;
-}
+bool HalTiltSensor::readReg(uint8_t reg, uint8_t* val) const { return HalI2C::readReg8(_i2cAddr, reg, val); }
 
 bool HalTiltSensor::readGyro(float& gx, float& gy, float& gz) const {
-  Wire.beginTransmission(_i2cAddr);
-  Wire.write(REG_GX_L);  // Start reading at Gyro X Low
-  if (Wire.endTransmission(false) != 0) {
+  uint8_t buf[6] = {};
+  if (!HalI2C::readReg(_i2cAddr, REG_GX_L, buf, sizeof(buf))) {
     return false;
   }
 
-  Wire.requestFrom(_i2cAddr, (uint8_t)6);
-  if (Wire.available() < 6) {
-    return false;
-  }
-
-  auto readInt16 = [&]() -> int16_t {
-    const uint8_t lo = Wire.read();
-    const uint8_t hi = Wire.read();
-    return static_cast<int16_t>((hi << 8) | lo);
+  auto readInt16 = [&](size_t off) -> int16_t {
+    return static_cast<int16_t>((static_cast<uint16_t>(buf[off + 1]) << 8) | buf[off]);
   };
 
   // If Full Scale is ±512 dps, the scale factor is 32768 / 512 = 64 LSB/dps
   constexpr float SCALE = 1.0f / 64.0f;
-  gx = readInt16() * SCALE;
-  gy = readInt16() * SCALE;
-  gz = readInt16() * SCALE;
+  gx = readInt16(0) * SCALE;
+  gy = readInt16(2) * SCALE;
+  gz = readInt16(4) * SCALE;
   return true;
 }
 

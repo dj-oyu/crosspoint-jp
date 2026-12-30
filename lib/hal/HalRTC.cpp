@@ -1,7 +1,7 @@
 #include "HalRTC.h"
 
+#include <HalI2C.h>
 #include <Logging.h>
-#include <Wire.h>
 
 #include "HalGPIO.h"
 
@@ -19,18 +19,12 @@ bool HalRTC::begin() {
   }
 
   // DS3231 の存在確認: 秒レジスタを読んで BCD として妥当か検証
-  Wire.beginTransmission(DS3231_ADDR);
-  Wire.write(0x00);
-  if (Wire.endTransmission(false) != 0) {
+  uint8_t sec = 0;
+  if (!HalI2C::readReg8(DS3231_ADDR, 0x00, &sec)) {
     LOG_DBG("RTC", "DS3231 not found");
     _available = false;
     return false;
   }
-  if (Wire.requestFrom(DS3231_ADDR, static_cast<uint8_t>(1)) < 1) {
-    _available = false;
-    return false;
-  }
-  const uint8_t sec = Wire.read();
   const uint8_t tens = (sec >> 4) & 0x07;
   const uint8_t ones = sec & 0x0F;
   if (tens > 5 || ones > 9) {
@@ -49,24 +43,19 @@ bool HalRTC::isAvailable() const { return _available; }
 bool HalRTC::readTime(struct tm& tm) const {
   if (!_available) return false;
 
-  Wire.beginTransmission(DS3231_ADDR);
-  Wire.write(0x00);
-  if (Wire.endTransmission(false) != 0) {
-    LOG_ERR("RTC", "DS3231 read seek failed");
-    return false;
-  }
-  if (Wire.requestFrom(DS3231_ADDR, static_cast<uint8_t>(7)) < 7) {
+  uint8_t buf[7] = {};
+  if (!HalI2C::readReg(DS3231_ADDR, 0x00, buf, sizeof(buf))) {
     LOG_ERR("RTC", "DS3231 read failed");
     return false;
   }
 
-  const uint8_t sec = Wire.read();
-  const uint8_t min = Wire.read();
-  const uint8_t hour = Wire.read();
-  Wire.read();  // 曜日 (使用しない)
-  const uint8_t day = Wire.read();
-  const uint8_t month = Wire.read();
-  const uint8_t year = Wire.read();
+  const uint8_t sec = buf[0];
+  const uint8_t min = buf[1];
+  const uint8_t hour = buf[2];
+  // buf[3] 曜日 (使用しない)
+  const uint8_t day = buf[4];
+  const uint8_t month = buf[5];
+  const uint8_t year = buf[6];
 
   tm.tm_sec = fromBCD(sec & 0x7F);
   tm.tm_min = fromBCD(min & 0x7F);
@@ -90,16 +79,17 @@ bool HalRTC::readTime(struct tm& tm) const {
 bool HalRTC::writeTime(const struct tm& tm) const {
   if (!_available) return false;
 
-  Wire.beginTransmission(DS3231_ADDR);
-  Wire.write(0x00);                              // レジスタ開始アドレス
-  Wire.write(toBCD(tm.tm_sec));                  // 0x00: 秒
-  Wire.write(toBCD(tm.tm_min));                  // 0x01: 分
-  Wire.write(toBCD(tm.tm_hour));                 // 0x02: 時 (24H)
-  Wire.write(toBCD(tm.tm_wday + 1));             // 0x03: 曜日 (1-7)
-  Wire.write(toBCD(tm.tm_mday));                 // 0x04: 日
-  Wire.write(toBCD(tm.tm_mon + 1));              // 0x05: 月 (1-12)
-  Wire.write(toBCD((tm.tm_year + 1900) % 100));  // 0x06: 年 (下2桁)
-  if (Wire.endTransmission() != 0) {
+  const uint8_t payload[8] = {
+      0x00,                                           // レジスタ開始アドレス
+      toBCD(tm.tm_sec),                               // 0x00: 秒
+      toBCD(tm.tm_min),                               // 0x01: 分
+      toBCD(tm.tm_hour),                              // 0x02: 時 (24H)
+      toBCD(tm.tm_wday + 1),                          // 0x03: 曜日 (1-7)
+      toBCD(tm.tm_mday),                              // 0x04: 日
+      toBCD(tm.tm_mon + 1),                           // 0x05: 月 (1-12)
+      toBCD((tm.tm_year + 1900) % 100),               // 0x06: 年 (下2桁)
+  };
+  if (!HalI2C::writeBytes(DS3231_ADDR, payload, sizeof(payload))) {
     LOG_ERR("RTC", "DS3231 write failed");
     return false;
   }

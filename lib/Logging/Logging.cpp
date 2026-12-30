@@ -1,7 +1,8 @@
 #include "Logging.h"
 
-#include <string>
+#include <HalSerial.h>
 #include <HalSys.h>
+#include <string>
 
 #define MAX_ENTRY_LEN 256
 #define MAX_LOG_LINES 16
@@ -60,9 +61,7 @@ void logPrintf(const char* level, const char* origin, const char* format, ...) {
     }
   }
   va_end(args);
-  if (logSerial) {
-    logSerial.print(buf);
-  }
+  HalSerial::write(buf);
   addToLogRingBuffer(buf);
 }
 

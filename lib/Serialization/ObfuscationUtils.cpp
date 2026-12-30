@@ -1,7 +1,6 @@
 #include "ObfuscationUtils.h"
 
 #include <Logging.h>
-#include <base64.h>
 #include <esp_mac.h>
 
 #include <cstring>
@@ -43,7 +42,8 @@ String obfuscateToBase64(const std::string& plaintext) {
   if (plaintext.empty()) return "";
   std::string temp = plaintext;
   xorTransform(temp);
-  return base64::encode(reinterpret_cast<const uint8_t*>(temp.data()), temp.size());
+  const std::string encoded = encodeBase64(reinterpret_cast<const uint8_t*>(temp.data()), temp.size());
+  return String(encoded.c_str());
 }
 
 std::string deobfuscateFromBase64(const char* encoded, bool* ok) {

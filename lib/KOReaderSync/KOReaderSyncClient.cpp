@@ -2,7 +2,7 @@
 
 #include <ArduinoJson.h>
 #include <Logging.h>
-#include <base64.h>
+#include <Base64Decode.h>
 
 #include <cstdint>
 #include <string>
@@ -38,8 +38,8 @@ bool doRequest(const char* method, const std::string& url, const std::string* bo
 
   // HTTP Basic Auth (RFC 7617) header for Calibre-Web Automated embedded sync server.
   const std::string credentials = KOREADER_STORE.getUsername() + ":" + KOREADER_STORE.getPassword();
-  const String encodedCreds = base64::encode(credentials.c_str());
-  headers.emplace_back("Authorization", std::string("Basic ") + encodedCreds.c_str());
+  const std::string encodedCreds = obfuscation::encodeBase64(credentials);
+  headers.emplace_back("Authorization", "Basic " + encodedCreds);
 
   const uint8_t* bodyPtr = nullptr;
   size_t bodyLen = 0;

@@ -1,7 +1,7 @@
 #include "FontManager.h"
 
+#include <HalSerial.h>
 #include <HalStorage.h>
-#include <HardwareSerial.h>
 #include <Serialization.h>
 
 #include <cstring>
@@ -30,12 +30,12 @@ void FontManager::scanFonts() {
 
   HalFile dir = Storage.open(FONTS_DIR, O_RDONLY);
   if (!dir) {
-    Serial.printf("[FONT_MGR] Cannot open fonts directory: %s\n", FONTS_DIR);
+    HalSerial::printf("[FONT_MGR] Cannot open fonts directory: %s\n", FONTS_DIR);
     return;
   }
 
   if (!dir.isDirectory()) {
-    Serial.printf("[FONT_MGR] %s is not a directory\n", FONTS_DIR);
+    HalSerial::printf("[FONT_MGR] %s is not a directory\n", FONTS_DIR);
     dir.close();
     return;
   }
@@ -96,13 +96,13 @@ void FontManager::scanFonts() {
     strncpy(info.name, nameCopy, sizeof(info.name) - 1);
     info.name[sizeof(info.name) - 1] = '\0';
 
-    Serial.printf("[FONT_MGR] Found font: %s (%dpt, %dx%d)\n", info.name, info.size, info.width, info.height);
+    HalSerial::printf("[FONT_MGR] Found font: %s (%dpt, %dx%d)\n", info.name, info.size, info.width, info.height);
 
     _fontCount++;
   }
 
   dir.close();
-  Serial.printf("[FONT_MGR] Scan complete: %d fonts found\n", _fontCount);
+  HalSerial::printf("[FONT_MGR] Scan complete: %d fonts found\n", _fontCount);
 }
 
 const FontInfo* FontManager::getFontInfo(int index) const {
@@ -208,7 +208,7 @@ void FontManager::saveSettings() {
 
   HalFile file;
   if (!Storage.openFileForWrite("FONT_MGR", SETTINGS_FILE, file)) {
-    Serial.printf("[FONT_MGR] Failed to save settings\n");
+    HalSerial::printf("[FONT_MGR] Failed to save settings\n");
     return;
   }
 
@@ -231,20 +231,20 @@ void FontManager::saveSettings() {
   }
 
   file.close();
-  Serial.printf("[FONT_MGR] Settings saved\n");
+  HalSerial::printf("[FONT_MGR] Settings saved\n");
 }
 
 void FontManager::loadSettings() {
   HalFile file;
   if (!Storage.openFileForRead("FONT_MGR", SETTINGS_FILE, file)) {
-    Serial.printf("[FONT_MGR] No settings file, using defaults\n");
+    HalSerial::printf("[FONT_MGR] No settings file, using defaults\n");
     return;
   }
 
   uint8_t version;
   serialization::readPod(file, version);
   if (version < 1 || version > SETTINGS_VERSION) {
-    Serial.printf("[FONT_MGR] Settings version mismatch (%d vs %d)\n", version, SETTINGS_VERSION);
+    HalSerial::printf("[FONT_MGR] Settings version mismatch (%d vs %d)\n", version, SETTINGS_VERSION);
     file.close();
     return;
   }
@@ -262,12 +262,12 @@ void FontManager::loadSettings() {
       if (savedFilename == _fonts[i].filename) {
         _selectedIndex = i;
         loadSelectedFont();
-        Serial.printf("[FONT_MGR] Restored reader font: %s\n", savedFilename.c_str());
+        HalSerial::printf("[FONT_MGR] Restored reader font: %s\n", savedFilename.c_str());
         break;
       }
     }
     if (_selectedIndex < 0) {
-      Serial.printf("[FONT_MGR] Saved reader font not found: %s\n", savedFilename.c_str());
+      HalSerial::printf("[FONT_MGR] Saved reader font not found: %s\n", savedFilename.c_str());
     }
   }
 
@@ -284,12 +284,12 @@ void FontManager::loadSettings() {
         if (savedUiFilename == _fonts[i].filename) {
           _selectedUiIndex = i;
           loadSelectedUiFont();
-          Serial.printf("[FONT_MGR] Restored UI font: %s\n", savedUiFilename.c_str());
+          HalSerial::printf("[FONT_MGR] Restored UI font: %s\n", savedUiFilename.c_str());
           break;
         }
       }
       if (_selectedUiIndex < 0) {
-        Serial.printf("[FONT_MGR] Saved UI font not found: %s\n", savedUiFilename.c_str());
+        HalSerial::printf("[FONT_MGR] Saved UI font not found: %s\n", savedUiFilename.c_str());
       }
     }
   }

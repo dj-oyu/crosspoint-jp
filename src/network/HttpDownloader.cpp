@@ -1,10 +1,10 @@
 #include "HttpDownloader.h"
 
 #include <Arduino.h>
+#include <Base64Decode.h>
 #include <HalSys.h>
 #include <Logging.h>
 #include <Memory.h>
-#include <base64.h>
 #include <esp_heap_caps.h>
 
 #include <cstdint>
@@ -83,8 +83,8 @@ HttpDownloader::DownloadError runGet(const std::string& initialUrl, const std::s
   headers.emplace_back("User-Agent", "CrossPoint-ESP32-" CROSSPOINT_VERSION);
   if (!username.empty() && !password.empty()) {
     const std::string credentials = username + ":" + password;
-    const String encoded = base64::encode(credentials.c_str());
-    headers.emplace_back("Authorization", std::string("Basic ") + encoded.c_str());
+    const std::string encoded = obfuscation::encodeBase64(credentials);
+    headers.emplace_back("Authorization", "Basic " + encoded);
   }
 
   std::string currentUrl = initialUrl;
