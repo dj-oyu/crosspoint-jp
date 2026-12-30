@@ -1,6 +1,5 @@
 #include "ChapterHtmlSlimParser.h"
 
-#include <Arduino.h>
 #include <HalSys.h>
 #include <FsHelpers.h>
 #include <GfxRenderer.h>
@@ -8,6 +7,9 @@
 #include <Logging.h>
 #include <Utf8.h>
 #include <expat.h>
+
+#include <cstddef>
+#include <cstdint>
 
 #include "../../Epub.h"
 #include "../InlineImage.h"

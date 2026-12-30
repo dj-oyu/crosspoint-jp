@@ -1,12 +1,13 @@
 #include "ScreenshotUtil.h"
 
-#include <Arduino.h>
 #include <HalSys.h>
 #include <BitmapHelpers.h>
 #include <GfxRenderer.h>
 #include <HalStorage.h>
 #include <Logging.h>
 
+#include <cstdint>
+#include <cstring>
 #include <string>
 
 #include "Bitmap.h"  // Required for BmpHeader struct definition
@@ -14,7 +15,7 @@
 void ScreenshotUtil::takeScreenshot(GfxRenderer& renderer) {
   const uint8_t* fb = renderer.getFrameBuffer();
   if (fb) {
-    String filename_str = "/screenshots/screenshot-" + String(halMillis()) + ".bmp";
+    const std::string filename_str = "/screenshots/screenshot-" + std::to_string(halMillis()) + ".bmp";
     if (ScreenshotUtil::saveFramebufferAsBmp(filename_str.c_str(), fb, renderer.getDisplayWidth(),
                                              renderer.getDisplayHeight())) {
       LOG_DBG("SCR", "Screenshot saved to %s", filename_str.c_str());

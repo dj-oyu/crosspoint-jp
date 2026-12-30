@@ -1,6 +1,5 @@
 #include "TlsHeapReclaim.h"
 
-#include <Arduino.h>
 #include <HalSys.h>
 #include <FontCacheManager.h>
 #include <FontManager.h>

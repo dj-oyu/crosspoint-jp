@@ -1,10 +1,12 @@
 #include "Section.h"
 
-#include <Arduino.h>
 #include <HalSys.h>
 #include <HalStorage.h>
 #include <Logging.h>
 #include <Serialization.h>
+
+#include <cstddef>
+#include <cstdint>
 
 #include "Epub/css/CssParser.h"
 #include "Epub/css/CssSelectorUsage.h"

@@ -33,7 +33,6 @@
 
 #ifdef SECTION_BUILD_PERF
 
-#include <Arduino.h>
 #include <HalSys.h>
 #include <Logging.h>
 

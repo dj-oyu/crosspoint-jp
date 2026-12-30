@@ -1,6 +1,5 @@
 #include "ReadingStatusHelper.h"
 
-#include <Arduino.h>
 #include <HalSys.h>
 #include <FsHelpers.h>
 #include <HalStorage.h>
@@ -8,6 +7,8 @@
 #include <esp_task_wdt.h>
 
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
@@ -100,7 +101,7 @@ ReadingStatus readStatusFromCacheDir(FsFile& bookDir, bool isEpub) {
       child.close();
       // 通常このループは数件で終わるが、エントリ数の多いディレクトリを
       // 掴んだ場合に外側のループまでウォッチドッグを待たせないようにする
-      yield();
+      halDelayMs(0);
       esp_task_wdt_reset();
       continue;
     }
@@ -170,7 +171,7 @@ ReadingStatusIndex::ReadingStatusIndex(const std::string& cacheDir) {
       (isEpub ? epubEntries : xtcEntries).push_back(Entry{static_cast<size_t>(parsed), status});
     }
 
-    yield();
+    halDelayMs(0);
     esp_task_wdt_reset();
   }
   root.close();

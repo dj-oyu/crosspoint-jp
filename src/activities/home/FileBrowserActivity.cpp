@@ -1,6 +1,5 @@
 #include "FileBrowserActivity.h"
 
-#include <Arduino.h>
 #include <HalSys.h>
 #include <FsHelpers.h>
 #include <GfxRenderer.h>
@@ -57,7 +56,7 @@ bool cleanupDirRecursive(FsFile& dir, const std::string& dirPath) {
       // ファイルが存在する → 空ではない
       entry.close();
       hasEntries = true;
-      yield();
+      halDelayMs(0);
       esp_task_wdt_reset();
       continue;
     }
@@ -73,7 +72,7 @@ bool cleanupDirRecursive(FsFile& dir, const std::string& dirPath) {
     } else {
       hasEntries = true;
     }
-    yield();
+    halDelayMs(0);
     esp_task_wdt_reset();
   }
 
@@ -101,7 +100,7 @@ bool cleanupEmptyDirectories() {
       }
     }
     entry.close();
-    yield();
+    halDelayMs(0);
     esp_task_wdt_reset();
   }
   root.close();
