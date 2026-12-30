@@ -75,12 +75,16 @@ class ScratchArena {
     if (align == 0 || (align & (align - 1)) != 0) {
       return nullptr;
     }
-    const size_t alignedOffset = (offset_ + align - 1) / align * align;
-    // Guard against alignment rounding overflow.
-    if (alignedOffset < offset_) {
+    const uintptr_t baseAddr = reinterpret_cast<uintptr_t>(buffer_);
+    const uintptr_t curAddr = baseAddr + offset_;
+    const uintptr_t alignMask = static_cast<uintptr_t>(align - 1);
+    // Guard against address alignment rounding overflow.
+    if (curAddr > std::numeric_limits<uintptr_t>::max() - alignMask) {
       return nullptr;
     }
-    if (bytes > capacity_ - alignedOffset) {
+    const uintptr_t alignedAddr = (curAddr + alignMask) & ~alignMask;
+    const size_t alignedOffset = static_cast<size_t>(alignedAddr - baseAddr);
+    if (alignedOffset > capacity_ || bytes > capacity_ - alignedOffset) {
       return nullptr;
     }
     void* ptr = buffer_ + alignedOffset;
@@ -102,9 +106,18 @@ class ScratchArena {
   size_t mark() const { return offset_; }
 
   void rewind(size_t mark) {
-    if (mark <= capacity_) {
+    if (mark <= offset_) {
       offset_ = mark;
     }
+  }
+
+  bool contains(const void* ptr) const noexcept {
+    if (!buffer_ || !ptr) {
+      return false;
+    }
+    const uintptr_t p = reinterpret_cast<uintptr_t>(ptr);
+    const uintptr_t start = reinterpret_cast<uintptr_t>(buffer_);
+    return p >= start && p < start + capacity_;
   }
 
   void reset() { offset_ = 0; }
@@ -181,7 +194,11 @@ class ArenaAllocator {
     // never receive a null pointer from allocate().
     return static_cast<T*>(std::malloc(n * sizeof(T)));
   }
-  void deallocate(T*, size_t) noexcept {}  // Bump arena: nothing to free.
+  void deallocate(T* p, size_t) noexcept {
+    if (p && (!arena_ || !arena_->contains(p))) {
+      std::free(p);
+    }
+  }
 
   template <typename U>
   bool operator==(const ArenaAllocator<U>& other) const noexcept {
