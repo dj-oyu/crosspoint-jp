@@ -7,6 +7,7 @@
 #include <GfxRenderer.h>
 #include <HalStorage.h>
 #include <Logging.h>
+#include <Memory.h>
 #include <WiFi.h>
 #include <esp_task_wdt.h>
 
@@ -1203,12 +1204,22 @@ void CrossPointWebServer::handleSettingsPage() const {
 void CrossPointWebServer::handleGetSettings() const {
   const auto& settings = getSettingsList();
 
+  // Per-request heap buffer: the previous `static char output[2048]` held
+  // 2 KB in .bss permanently, even with Wi-Fi off. Heap-allocating here
+  // confines it to the duration of this request and keeps it off the 8 KB
+  // loopTask stack. Allocate before starting the chunked response so an
+  // allocation failure can still be reported as a real HTTP 503.
+  constexpr size_t outputSize = 2048;
+  auto output = makeUniqueNoThrow<char[]>(outputSize);
+  if (!output) {
+    LOG_ERR("WEB", "Failed to allocate settings JSON output buffer");
+    server->send(503, "application/json", "{\"error\":\"out of memory\"}");
+    return;
+  }
+
   server->setContentLength(CONTENT_LENGTH_UNKNOWN);
   server->send(200, "application/json", "");
   server->sendContent("[");
-
-  static char output[2048];
-  constexpr size_t outputSize = sizeof(output);
   bool seenFirst = false;
   JsonDocument doc;
   bool fontsScanned = false;
@@ -1307,7 +1318,7 @@ void CrossPointWebServer::handleGetSettings() const {
         continue;
     }
 
-    const size_t written = serializeJson(doc, output, outputSize);
+    const size_t written = serializeJson(doc, output.get(), outputSize);
     if (written >= outputSize) {
       LOG_DBG("WEB", "Skipping oversized setting JSON for: %s", s.key);
       continue;
@@ -1318,7 +1329,7 @@ void CrossPointWebServer::handleGetSettings() const {
     } else {
       seenFirst = true;
     }
-    server->sendContent(output);
+    server->sendContent(output.get());
   }
 
   // Add UI font selector for web settings.
@@ -1347,13 +1358,13 @@ void CrossPointWebServer::handleGetSettings() const {
     uiOptions.add(label);
   }
 
-  const size_t uiWritten = serializeJson(doc, output, outputSize);
+  const size_t uiWritten = serializeJson(doc, output.get(), outputSize);
   if (uiWritten < outputSize) {
     if (seenFirst) {
       server->sendContent(",");
     }
     seenFirst = true;
-    server->sendContent(output);
+    server->sendContent(output.get());
   } else {
     LOG_DBG("WEB", "Skipping oversized setting JSON for: uiFontFamily");
   }
@@ -1371,12 +1382,12 @@ void CrossPointWebServer::handleGetSettings() const {
     languageOptions.add(I18N.getLanguageName(static_cast<Language>(i)));
   }
 
-  const size_t langWritten = serializeJson(doc, output, outputSize);
+  const size_t langWritten = serializeJson(doc, output.get(), outputSize);
   if (langWritten < outputSize) {
     if (seenFirst) {
       server->sendContent(",");
     }
-    server->sendContent(output);
+    server->sendContent(output.get());
   } else {
     LOG_DBG("WEB", "Skipping oversized setting JSON for: language");
   }
