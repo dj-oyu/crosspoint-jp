@@ -3,9 +3,10 @@
 #include <Logging.h>
 #include <base64.h>
 #include <esp_mac.h>
-#include <mbedtls/base64.h>
 
 #include <cstring>
+
+#include "Base64Decode.h"
 
 namespace obfuscation {
 
@@ -51,24 +52,12 @@ std::string deobfuscateFromBase64(const char* encoded, bool* ok) {
     return "";
   }
   if (ok) *ok = true;
-  size_t encodedLen = strlen(encoded);
-  // First call: get required output buffer size
-  size_t decodedLen = 0;
-  int ret = mbedtls_base64_decode(nullptr, 0, &decodedLen, reinterpret_cast<const unsigned char*>(encoded), encodedLen);
-  if (ret != 0 && ret != MBEDTLS_ERR_BASE64_BUFFER_TOO_SMALL) {
-    LOG_ERR("OBF", "Base64 decode size query failed (ret=%d)", ret);
+  std::string result;
+  if (!decodeBase64(encoded, strlen(encoded), result)) {
+    LOG_ERR("OBF", "Base64 decode failed");
     if (ok) *ok = false;
     return "";
   }
-  std::string result(decodedLen, '\0');
-  ret = mbedtls_base64_decode(reinterpret_cast<unsigned char*>(&result[0]), decodedLen, &decodedLen,
-                              reinterpret_cast<const unsigned char*>(encoded), encodedLen);
-  if (ret != 0) {
-    LOG_ERR("OBF", "Base64 decode failed (ret=%d)", ret);
-    if (ok) *ok = false;
-    return "";
-  }
-  result.resize(decodedLen);
   xorTransform(result);
   return result;
 }

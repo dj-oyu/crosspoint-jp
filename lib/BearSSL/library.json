@@ -1,0 +1,20 @@
+{
+  "name": "BearSSL",
+  "version": "0.6.0-minimal",
+  "description": "Minimal TLS 1.2 client + SHA-256 subset of BearSSL for ESP32-C3 (zero malloc, no server code)",
+  "build": {
+    "flags": [
+      "-Iinc",
+      "-Isrc",
+      "-DBR_ENABLE_INTRINSICS=0",
+      "-DBR_LE_UNALIGNED=0",
+      "-DBR_BE_UNALIGNED=0",
+      "-Wno-unused-parameter",
+      "-Wno-sign-compare"
+    ],
+    "srcFilter": [
+      "+<**/*.c>"
+    ],
+    "includeDir": "inc"
+  }
+}

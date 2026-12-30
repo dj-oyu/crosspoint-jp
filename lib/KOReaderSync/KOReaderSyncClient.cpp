@@ -3,12 +3,13 @@
 #include <ArduinoJson.h>
 #include <Logging.h>
 #include <base64.h>
-#include <esp_crt_bundle.h>
-#include <esp_http_client.h>
 
 #include <cstdint>
 #include <string>
+#include <utility>
+#include <vector>
 
+#include "../../src/network/BearSslHttpClient.h"
 #include "KOReaderCredentialStore.h"
 
 namespace {
@@ -16,77 +17,54 @@ namespace {
 constexpr char DEVICE_NAME[] = "CrossPoint";
 constexpr char DEVICE_ID[] = "crosspoint-reader";
 
-bool isHttpsUrl(const std::string& url) { return url.rfind("https://", 0) == 0; }
-
 struct HttpResult {
-  int code = -1;  // HTTP status, or negative esp_err on connection failure
+  int code = -1;  // HTTP status, or negative error on connection failure
   std::string body;
 };
 
-// Single ESP-IDF esp_http_client request. Headers are set before open();
-// the response body is streamed into result.body (drained even when the
-// caller only needs the status). Returns false only on client init failure.
+// Single BearSSL / LwIP HTTP(S) request.
 bool doRequest(const char* method, const std::string& url, const std::string* body, HttpResult& result) {
-  esp_http_client_config_t config = {};
-  config.url = url.c_str();
-  config.method = static_cast<esp_http_client_method_t>(method == std::string("GET") ? HTTP_METHOD_GET
-                                                      : method == std::string("PUT") ? HTTP_METHOD_PUT
-                                                                                     : HTTP_METHOD_POST);
-  config.buffer_size = 2048;
-  config.buffer_size_tx = 512;
-  config.timeout_ms = 10000;
-  if (isHttpsUrl(url)) {
-    config.crt_bundle_attach = esp_crt_bundle_attach;
-  }
-
-  esp_http_client_handle_t client = esp_http_client_init(&config);
-  if (!client) {
-    LOG_ERR("KOSync", "esp_http_client init failed");
+  const auto parsed = net::http_proto::parseUrl(url);
+  if (!parsed.valid) {
+    LOG_ERR("KOSync", "Invalid URL: %s", url.c_str());
     return false;
   }
 
-  esp_http_client_set_header(client, "Accept", "application/vnd.koreader.v1+json");
-  esp_http_client_set_header(client, "x-auth-user", KOREADER_STORE.getUsername().c_str());
-  esp_http_client_set_header(client, "x-auth-key", KOREADER_STORE.getMd5Password().c_str());
+  std::vector<std::pair<std::string, std::string>> headers;
+  headers.reserve(5);
+  headers.emplace_back("Accept", "application/vnd.koreader.v1+json");
+  headers.emplace_back("x-auth-user", KOREADER_STORE.getUsername());
+  headers.emplace_back("x-auth-key", KOREADER_STORE.getMd5Password());
 
-  // HTTP Basic Auth (RFC 7617) header. This is needed to support koreader sync server embedded in Calibre Web Automated
-  // (https://github.com/crocodilestick/Calibre-Web-Automated/blob/main/cps/progress_syncing/protocols/kosync.py)
+  // HTTP Basic Auth (RFC 7617) header for Calibre-Web Automated embedded sync server.
   const std::string credentials = KOREADER_STORE.getUsername() + ":" + KOREADER_STORE.getPassword();
   const String encodedCreds = base64::encode(credentials.c_str());
-  const std::string authHeader = std::string("Basic ") + encodedCreds.c_str();
-  esp_http_client_set_header(client, "Authorization", authHeader.c_str());
+  headers.emplace_back("Authorization", std::string("Basic ") + encodedCreds.c_str());
 
-  const int writeLen = body ? static_cast<int>(body->size()) : 0;
+  const uint8_t* bodyPtr = nullptr;
+  size_t bodyLen = 0;
   if (body) {
-    esp_http_client_set_header(client, "Content-Type", "application/json");
+    headers.emplace_back("Content-Type", "application/json");
+    bodyPtr = reinterpret_cast<const uint8_t*>(body->data());
+    bodyLen = body->size();
   }
 
-  if (esp_http_client_open(client, writeLen) != ESP_OK) {
-    LOG_ERR("KOSync", "esp_http_client open failed");
+  net::BearSslHttpClient client;
+  const int rc = client.request(method, parsed, headers, bodyPtr, bodyLen, 10000);
+  if (rc != net::BearSslHttpClient::OK) {
+    LOG_ERR("KOSync", "BearSSL request failed (rc=%d, tls=%d)", rc, client.lastTlsError());
     result.code = -1;
-    esp_http_client_cleanup(client);
     return true;
   }
-  if (body && writeLen > 0) {
-    const int written = esp_http_client_write(client, body->data(), writeLen);
-    if (written != writeLen) {
-      LOG_ERR("KOSync", "esp_http_client write failed (%d/%d)", written, writeLen);
-      result.code = -1;
-      esp_http_client_close(client);
-      esp_http_client_cleanup(client);
-      return true;
-    }
-  }
-  esp_http_client_fetch_headers(client);
-  result.code = esp_http_client_get_status_code(client);
 
-  char buf[512];
+  result.code = client.statusCode();
+  uint8_t buf[512];
   while (true) {
-    const int read = esp_http_client_read(client, buf, sizeof(buf));
+    const int read = client.readBody(buf, sizeof(buf));
     if (read <= 0) break;  // 0 = end of body, <0 = read error
-    result.body.append(buf, static_cast<size_t>(read));
+    result.body.append(reinterpret_cast<const char*>(buf), static_cast<size_t>(read));
   }
-  esp_http_client_cleanup(client);
+  client.close();
   return true;
 }
 }  // namespace
