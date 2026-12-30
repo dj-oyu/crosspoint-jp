@@ -1,8 +1,6 @@
 #pragma once
 
 #include <freertos/FreeRTOS.h>
-#include <freertos/semphr.h>
-#include <freertos/task.h>
 
 #include <cassert>
 #include <memory>
@@ -40,32 +38,27 @@ class ActivityManager {
 
   void exitActivity(const RenderLock& lock);
 
+  // Render currentActivity synchronously on this task. No-op if no activity
+  // or if already rendering (re-entrant calls). Clears renderRequested.
+  void renderCurrent();
+
   // Pending activity to be launched on next loop iteration
   std::unique_ptr<Activity> pendingActivity;
   enum class PendingAction { None, Push, Pop, Replace };
   PendingAction pendingAction = PendingAction::None;
 
-  // Task to render and display the activity
-  TaskHandle_t renderTaskHandle = nullptr;
-  static void renderTaskTrampoline(void* param);
-  [[noreturn]] virtual void renderTaskLoop();
+  // Dirty flag set by requestUpdate(); consumed by loop() on this task.
+  // Single-task execution: no render task, no
+  // rendering mutex -- RenderLock is a no-op RAII guard only.
+  bool renderRequested = false;
 
-  // Set by requestUpdateAndWait(); read and cleared by the render task after render completes.
-  // Note: only one waiting task is supported at a time
-  TaskHandle_t waitingTaskHandle = nullptr;
-
-  // Mutex to protect rendering operations from race conditions
-  // Must only be used via RenderLock
-  SemaphoreHandle_t renderingMutex = nullptr;
-
-  // Whether to trigger a render after the current loop()
-  // This variable must only be set by the main loop, to avoid race conditions
-  bool requestedUpdate = false;
+  // True while currentActivity->render() is executing; guards against
+  // re-entrant renders from requestUpdateAndWait().
+  bool isRendering = false;
 
  public:
   explicit ActivityManager(GfxRenderer& renderer, MappedInputManager& mappedInput)
-      : renderer(renderer), mappedInput(mappedInput), renderingMutex(xSemaphoreCreateMutex()) {
-    assert(renderingMutex != nullptr && "Failed to create rendering mutex");
+      : renderer(renderer), mappedInput(mappedInput) {
     stackActivities.reserve(10);
   }
   ~ActivityManager() { assert(false); /* should never be called */ };
@@ -100,12 +93,11 @@ class ActivityManager {
   bool isReaderActivity() const;
   bool skipLoopDelay() const;
 
-  // If immediate is true, the update will be triggered immediately.
-  // Otherwise, it will be deferred until the end of the current loop iteration.
+  // Mark a render as requested. `immediate` is retained for API compatibility;
+  // rendering now happens synchronously at the end of loop() on this task.
   void requestUpdate(bool immediate = false);
 
-  // Trigger a render and block until it completes.
-  // Must NOT be called from the render task or while holding a RenderLock.
+  // Render synchronously right away (no-op if already rendering).
   void requestUpdateAndWait();
 };
 

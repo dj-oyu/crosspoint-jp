@@ -19,40 +19,21 @@
 #include "util/FullScreenMessageActivity.h"
 
 void ActivityManager::begin() {
-  xTaskCreate(&renderTaskTrampoline, "ActivityManagerRender",
-              8192,              // Stack size
-              this,              // Parameters
-              1,                 // Priority
-              &renderTaskHandle  // Task handle
-  );
-  assert(renderTaskHandle != nullptr && "Failed to create render task");
+  // No render task: rendering is performed synchronously by loop() on
+  // loopTask (reclaims the 8192 B ActivityManagerRender stack + TCB/mutex).
 }
 
-void ActivityManager::renderTaskTrampoline(void* param) {
-  auto* self = static_cast<ActivityManager*>(param);
-  self->renderTaskLoop();
-}
-
-void ActivityManager::renderTaskLoop() {
-  while (true) {
-    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-    // Acquire the lock before reading currentActivity to avoid a TOCTOU race
-    // where the main task deletes the activity between the null-check and render().
-    RenderLock lock;
-    if (currentActivity) {
-      HalPowerManager::Lock powerLock;  // Ensure we don't go into low-power mode while rendering
-      currentActivity->render(std::move(lock));
-    }
-    // Notify any task blocked in requestUpdateAndWait() that the render is done.
-    TaskHandle_t waiter = nullptr;
-    taskENTER_CRITICAL(nullptr);
-    waiter = waitingTaskHandle;
-    waitingTaskHandle = nullptr;
-    taskEXIT_CRITICAL(nullptr);
-    if (waiter) {
-      xTaskNotify(waiter, 1, eIncrement);
-    }
+void ActivityManager::renderCurrent() {
+  if (!currentActivity || isRendering) {
+    return;
   }
+  renderRequested = false;
+  isRendering = true;
+  {
+    HalPowerManager::Lock powerLock;
+    currentActivity->render(RenderLock{});
+  }
+  isRendering = false;
 }
 
 void ActivityManager::loop() {
@@ -149,13 +130,8 @@ void ActivityManager::loop() {
     }
   }
 
-  if (requestedUpdate) {
-    requestedUpdate = false;
-    // Using direct notification to signal the render task to update
-    // Increment counter so multiple rapid calls won't be lost
-    if (renderTaskHandle) {
-      xTaskNotify(renderTaskHandle, 1, eIncrement);
-    }
+  if (renderRequested && currentActivity) {
+    renderCurrent();
   }
 }
 
@@ -252,78 +228,60 @@ bool ActivityManager::isReaderActivity() const { return currentActivity && curre
 
 bool ActivityManager::skipLoopDelay() const { return currentActivity && currentActivity->skipLoopDelay(); }
 
-void ActivityManager::requestUpdate(bool immediate) {
-  if (immediate) {
-    if (renderTaskHandle) {
-      xTaskNotify(renderTaskHandle, 1, eIncrement);
-    }
-  } else {
-    // Deferring the update until current loop is finished
-    // This is to avoid multiple updates being requested in the same loop
-    requestedUpdate = true;
-  }
+void ActivityManager::requestUpdate(bool /*immediate*/) {
+  renderRequested = true;
 }
+
 void ActivityManager::requestUpdateAndWait() {
-  if (!renderTaskHandle) {
+  if (!currentActivity || isRendering) {
     return;
   }
-
-  // Atomic section to perform checks
-  taskENTER_CRITICAL(nullptr);
-  auto currTaskHandler = xTaskGetCurrentTaskHandle();
-  auto mutexHolder = xSemaphoreGetMutexHolder(renderingMutex);
-  bool isRenderTask = (currTaskHandler == renderTaskHandle);
-  bool alreadyWaiting = (waitingTaskHandle != nullptr);
-  bool holdingRenderLock = (mutexHolder == currTaskHandler);
-  if (!alreadyWaiting && !isRenderTask && !holdingRenderLock) {
-    waitingTaskHandle = currTaskHandler;
-  }
-  taskEXIT_CRITICAL(nullptr);
-
-  // Render task cannot call requestUpdateAndWait() or it will cause a deadlock
-  assert(!isRenderTask && "Render task cannot call requestUpdateAndWait()");
-
-  // There should never be the case where 2 tasks are waiting for a render at the same time
-  assert(!alreadyWaiting && "Already waiting for a render to complete");
-
-  // Cannot call while holding RenderLock or it will cause a deadlock
-  assert(!holdingRenderLock && "Cannot call requestUpdateAndWait() while holding RenderLock");
-
-  xTaskNotify(renderTaskHandle, 1, eIncrement);
-  ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+  renderCurrent();
 }
 
 // RenderLock
+// Single-task no-op RAII guard: only tracks how many locks are currently
+// held so peek() and nested RenderLock constructions remain meaningful.
+// No FreeRTOS semaphore is allocated or taken.
 
-RenderLock::RenderLock() {
-  xSemaphoreTake(activityManager.renderingMutex, portMAX_DELAY);
-  isLocked = true;
-}
+namespace {
+int renderLockDepth = 0;
+}  // namespace
 
-RenderLock::RenderLock([[maybe_unused]] Activity&) {
-  xSemaphoreTake(activityManager.renderingMutex, portMAX_DELAY);
-  isLocked = true;
+RenderLock::RenderLock() { ++renderLockDepth; isLocked = true; }
+
+RenderLock::RenderLock([[maybe_unused]] Activity&) { ++renderLockDepth; isLocked = true; }
+
+RenderLock::RenderLock(RenderLock&& other) noexcept : isLocked(other.isLocked) { other.isLocked = false; }
+
+RenderLock& RenderLock::operator=(RenderLock&& other) noexcept {
+  if (this != &other) {
+    if (isLocked) {
+      --renderLockDepth;
+    }
+    isLocked = other.isLocked;
+    other.isLocked = false;
+  }
+  return *this;
 }
 
 RenderLock::~RenderLock() {
   if (isLocked) {
-    xSemaphoreGive(activityManager.renderingMutex);
+    --renderLockDepth;
     isLocked = false;
   }
 }
 
 void RenderLock::unlock() {
   if (isLocked) {
-    xSemaphoreGive(activityManager.renderingMutex);
+    --renderLockDepth;
     isLocked = false;
   }
 }
 
 /**
+ * Checks if any RenderLock is currently held.
  *
- * Checks if renderingMutex is busy.
- *
- * @return true if renderingMutex is busy, otherwise false.
- *
+ * @return true if a RenderLock is held, otherwise false.
  */
-bool RenderLock::peek() { return xQueuePeek(activityManager.renderingMutex, NULL, 0) != pdTRUE; };
+bool RenderLock::peek() { return renderLockDepth > 0; }
