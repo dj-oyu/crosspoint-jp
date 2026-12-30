@@ -23,6 +23,7 @@
  */
 
 #include "inner.h"
+#include <stdlib.h>
 
 /*
  * As a strict minimum, we need four buffers that can hold a
@@ -37,15 +38,20 @@ br_rsa_i31_public(unsigned char *x, size_t xlen,
 {
 	const unsigned char *n;
 	size_t nlen;
-	uint32_t tmp[1 + TLEN];
+	/* Allocated off-stack for ESP32-C3 8 KB loopTask safety (saves ~2.2 KB stack). */
+	uint32_t *tmp = (uint32_t *)malloc((1 + TLEN) * sizeof(uint32_t));
 	uint32_t *m, *a, *t;
 	size_t fwlen;
 	long z;
 	uint32_t m0i, r;
 
+	if (!tmp) {
+		return 0;
+	}
+
 	/*
 	 * Get the actual length of the modulus, and see if it fits within
-	 * our stack buffer. We also check that the length of x[] is valid.
+	 * our scratch buffer. We also check that the length of x[] is valid.
 	 */
 	n = pk->n;
 	nlen = pk->nlen;
@@ -54,6 +60,7 @@ br_rsa_i31_public(unsigned char *x, size_t xlen,
 		nlen --;
 	}
 	if (nlen == 0 || nlen > (BR_MAX_RSA_SIZE >> 3) || xlen != nlen) {
+		free(tmp);
 		return 0;
 	}
 	z = (long)nlen << 3;
@@ -102,5 +109,6 @@ br_rsa_i31_public(unsigned char *x, size_t xlen,
 	 * Encode the result.
 	 */
 	br_i31_encode(x, xlen, a);
+	free(tmp);
 	return r;
 }

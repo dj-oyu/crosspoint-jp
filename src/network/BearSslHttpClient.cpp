@@ -123,6 +123,8 @@ struct BearSslHttpClient::Workspace {
   br_sslio_context ioc;
   alignas(8) unsigned char inBuf[kTlsInBufSize];
   alignas(8) unsigned char outBuf[kTlsOutBufSize];
+  char hdrBuf[kHdrRecvChunk];
+  uint8_t chunkTmp[512];
 };
 
 BearSslHttpClient::~BearSslHttpClient() { close(); }
@@ -339,6 +341,12 @@ int BearSslHttpClient::request(const std::string& method, const http_proto::Pars
     return err;
   }
 
+  // Ensure workspace exists for hdrBuf even on plain http:// (keeps 1 KB off loopTask stack).
+  if (!acquireWorkspace()) {
+    close();
+    return ERR_OOM;
+  }
+
   const std::string req = http_proto::buildHttpRequest(method, url, headers, bodyLen);
   if (!sendAll(reinterpret_cast<const uint8_t*>(req.data()), req.size())) {
     const int err = (isHttps_ && lastTlsError_ != 0) ? lastTlsError_ : ERR_WRITE;
@@ -354,10 +362,10 @@ int BearSslHttpClient::request(const std::string& method, const http_proto::Pars
     }
   }
 
-  // Read and parse HTTP response headers.
-  char hdrBuf[kHdrRecvChunk];
+  // Read and parse HTTP response headers using workspace buffer (saves 1 KB stack).
+  char* hdrBuf = ws_->hdrBuf;
   while (!headerParser_.complete()) {
-    const int r = recvRaw(reinterpret_cast<uint8_t*>(hdrBuf), sizeof(hdrBuf));
+    const int r = recvRaw(reinterpret_cast<uint8_t*>(hdrBuf), kHdrRecvChunk);
     if (r <= 0) {
       const int err = (isHttps_ && lastTlsError_ != 0) ? lastTlsError_ : ERR_READ;
       close();
@@ -459,9 +467,9 @@ int BearSslHttpClient::readBody(uint8_t* out, size_t maxLen) {
 
   if (headerParser_.isChunked()) {
     // Loop until we produce at least 1 decoded byte or hit EOF/error.
-    uint8_t tmp[512];
+    uint8_t* tmp = ws_->chunkTmp;
     while (!chunkedDecoder_.done()) {
-      const int r = recvRaw(tmp, sizeof(tmp));
+      const int r = recvRaw(tmp, sizeof(ws_->chunkTmp));
       if (r < 0) return ERR_READ;
       if (r == 0) {
         bodyComplete_ = chunkedDecoder_.done();

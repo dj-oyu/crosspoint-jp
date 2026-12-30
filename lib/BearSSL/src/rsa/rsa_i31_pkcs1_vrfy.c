@@ -23,6 +23,7 @@
  */
 
 #include "inner.h"
+#include <stdlib.h>
 
 /* see bearssl_rsa.h */
 uint32_t
@@ -30,14 +31,22 @@ br_rsa_i31_pkcs1_vrfy(const unsigned char *x, size_t xlen,
 	const unsigned char *hash_oid, size_t hash_len,
 	const br_rsa_public_key *pk, unsigned char *hash_out)
 {
-	unsigned char sig[BR_MAX_RSA_SIZE >> 3];
+	const size_t maxSig = BR_MAX_RSA_SIZE >> 3;
+	unsigned char *sig;
+	uint32_t ok;
 
-	if (xlen > (sizeof sig)) {
+	if (xlen > maxSig) {
+		return 0;
+	}
+	sig = (unsigned char *)malloc(xlen);
+	if (!sig) {
 		return 0;
 	}
 	memcpy(sig, x, xlen);
-	if (!br_rsa_i31_public(sig, xlen, pk)) {
-		return 0;
+	ok = br_rsa_i31_public(sig, xlen, pk);
+	if (ok) {
+		ok = br_rsa_pkcs1_sig_unpad(sig, xlen, hash_oid, hash_len, hash_out);
 	}
-	return br_rsa_pkcs1_sig_unpad(sig, xlen, hash_oid, hash_len, hash_out);
+	free(sig);
+	return ok;
 }
