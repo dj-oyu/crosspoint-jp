@@ -310,23 +310,32 @@ def sanitize_identifier(name: str) -> str:
 def main():
     for root, _, files in os.walk(SRC_DIR):
         for file in files:
-            if file.endswith(".html") or file.endswith(".js"):
+            if file.endswith(".html") or file.endswith(".js") or file.endswith(".wasm"):
                 file_path = os.path.join(root, file)
-                with open(file_path, "r", encoding="utf-8") as f:
-                    content = f.read()
-
-                if file.endswith(".html"):
-                    processed = minify_html(content)
+                if file.endswith(".wasm"):
+                    with open(file_path, "rb") as f:
+                        raw_bytes = f.read()
+                    orig_len = len(raw_bytes)
+                    proc_len = orig_len
+                    compressed = gzip.compress(raw_bytes, compresslevel=9)
+                    suffix = "Wasm"
                 else:
-                    processed = minify_js(content)
+                    with open(file_path, "r", encoding="utf-8") as f:
+                        content = f.read()
 
-                # Compress with gzip (compresslevel 9 is maximum compression)
-                # IMPORTANT: we don't use brotli because Firefox doesn't support brotli with insecured context (only supported on HTTPS)
-                compressed = gzip.compress(processed.encode('utf-8'), compresslevel=9)
+                    if file.endswith(".html"):
+                        processed = minify_html(content)
+                    else:
+                        processed = minify_js(content)
+
+                    orig_len = len(content)
+                    proc_len = len(processed)
+                    # Compress with gzip (compresslevel 9 is maximum compression)
+                    # IMPORTANT: we don't use brotli because Firefox doesn't support brotli with insecured context (only supported on HTTPS)
+                    compressed = gzip.compress(processed.encode('utf-8'), compresslevel=9)
+                    suffix = "Html" if file.endswith(".html") else "Js"
 
                 # Create valid C identifier from filename
-                # Use appropriate suffix based on file type
-                suffix = "Html" if file.endswith(".html") else "Js"
                 base_name = sanitize_identifier(f"{os.path.splitext(file)[0]}{suffix}")
                 header_path = os.path.join(root, f"{base_name}.generated.h")
 
@@ -346,12 +355,12 @@ def main():
 
                     h.write(f"}};\n\n")
                     h.write(f"constexpr size_t {base_name}CompressedSize = {len(compressed)};\n")
-                    h.write(f"constexpr size_t {base_name}OriginalSize = {len(processed)};\n")
+                    h.write(f"constexpr size_t {base_name}OriginalSize = {proc_len};\n")
 
                 print(f"Generated: {header_path}")
-                print(f"  Original: {len(content)} bytes")
-                print(f"  Minified: {len(processed)} bytes ({100*len(processed)/len(content):.1f}%)")
-                print(f"  Compressed: {len(compressed)} bytes ({100*len(compressed)/len(content):.1f}%)")
+                print(f"  Original: {orig_len} bytes")
+                print(f"  Minified: {proc_len} bytes ({100*proc_len/orig_len:.1f}%)")
+                print(f"  Compressed: {len(compressed)} bytes ({100*len(compressed)/orig_len:.1f}%)")
 
 
 if __name__ == "__main__" or "SCons" in __name__ or "Import" in globals():
