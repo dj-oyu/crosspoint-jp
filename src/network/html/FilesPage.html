@@ -4833,7 +4833,7 @@ async function convertEpubFile(file, progressCallback) {
       t = t.replace('</head>', DEFENSIVE_STYLE + '</head>');
     }
 
-    out.file(xhtmlPath, t, { compression: 'DEFLATE', compressionOptions: { level: 8 }, createFolders: false });
+    out.file(xhtmlPath, t, { compression: 'DEFLATE', compressionOptions: { level: 1 }, createFolders: false });
   }
 
   // Extract main identifier from OPF using DOMParser with regex fallback
@@ -4850,7 +4850,7 @@ async function convertEpubFile(file, progressCallback) {
     const opfDir = opfPath.includes('/') ? opfPath.substring(0, opfPath.lastIndexOf('/')) : '';
     t = fixOPF(t, opfContent, opfDir, splitImages);
     if (t !== opfContent) logFix('OPF', 'manifest updated');
-    out.file(opfPath, t, { compression: 'DEFLATE', compressionOptions: { level: 8 }, createFolders: false });
+    out.file(opfPath, t, { compression: 'DEFLATE', compressionOptions: { level: 1 }, createFolders: false });
   }
 
   // Copy remaining files
@@ -4877,7 +4877,7 @@ async function convertEpubFile(file, progressCallback) {
       if (t !== oldT) logFix('NCX identifier', 'Synced with OPF');
       data = new TextEncoder().encode(t);
     }
-    out.file(path, data, { compression: 'DEFLATE', compressionOptions: { level: 8 }, createFolders: false });
+    out.file(path, data, { compression: 'DEFLATE', compressionOptions: { level: 1 }, createFolders: false });
   }
 
   if (progressCallback) progressCallback(100);

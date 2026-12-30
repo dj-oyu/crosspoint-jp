@@ -7,6 +7,7 @@
 #include <GfxRenderer.h>
 #include <HalStorage.h>
 #include <Logging.h>
+#include <BufferedWriter.h>
 #include <Memory.h>
 #include <ScratchArena.h>
 #include <WiFi.h>
@@ -14,6 +15,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <limits>
 #include <cstring>
 #include <map>
 
@@ -58,6 +60,47 @@ size_t wsLastProgressSent = 0;
 String wsLastCompleteName;
 size_t wsLastCompleteSize = 0;
 unsigned long wsLastCompleteAt = 0;
+
+// 32 KB SD upload write-coalescing buffers, borrowed from the 48 KB
+// frameBuffer0-backed globalScratchArena() while SERVER_RUNNING. The
+// remaining ~15 KB stays available for handleGetSettings() (its
+// ScratchArena::Scope rewinds its own 2 KB allocation on top of the
+// upload buffer cleanly). Both writers are released (reset + rewind)
+// on completion / abort / stop() so the arena is never left with an
+// un-rewound mark.
+constexpr size_t UPLOAD_ARENA_BUFFER_SIZE = 32768;
+constexpr size_t kNoArenaMark = std::numeric_limits<size_t>::max();
+BufferedFileWriter wsUploadWriter;
+BufferedFileWriter httpUploadWriter;
+size_t wsArenaMark = kNoArenaMark;
+size_t httpArenaMark = kNoArenaMark;
+
+bool acquireUploadArenaBuffer(BufferedFileWriter& writer, size_t& mark, bool requireEmpty) {
+  mark = globalScratchArena().mark();
+  if (!globalScratchArena().isInitialized() ||
+      (requireEmpty && globalScratchArena().used() != 0) ||
+      globalScratchArena().remaining() < UPLOAD_ARENA_BUFFER_SIZE) {
+    mark = kNoArenaMark;
+    writer.reset();
+    return false;
+  }
+  uint8_t* ptr = static_cast<uint8_t*>(globalScratchArena().alloc(UPLOAD_ARENA_BUFFER_SIZE, 1));
+  if (!ptr) {
+    mark = kNoArenaMark;
+    writer.reset();
+    return false;
+  }
+  writer.attach(ptr, UPLOAD_ARENA_BUFFER_SIZE);
+  return true;
+}
+
+void releaseUploadArenaBuffer(BufferedFileWriter& writer, size_t& mark) {
+  writer.reset();
+  if (mark != kNoArenaMark) {
+    globalScratchArena().rewind(mark);
+    mark = kNoArenaMark;
+  }
+}
 
 // Helper function to clear epub cache after upload
 void clearEpubCacheIfNeeded(const String& filePath) {
@@ -333,6 +376,7 @@ void CrossPointWebServer::begin() {
 }
 
 void CrossPointWebServer::abortWsUpload(const char* tag) {
+  releaseUploadArenaBuffer(wsUploadWriter, wsArenaMark);
   wsUploadFile.close();
   String filePath = wsUploadPath;
   if (!filePath.endsWith("/")) filePath += "/";
@@ -362,6 +406,11 @@ void CrossPointWebServer::stop() {
   if (wsUploadInProgress && wsUploadFile) {
     abortWsUpload("WEB");
   }
+  // Discard any buffered HTTP upload data and rewind its arena mark
+  // (stop() may race an in-flight multipart upload); also guarantee no
+  // WS arena mark is left un-rewound.
+  releaseUploadArenaBuffer(httpUploadWriter, httpArenaMark);
+  releaseUploadArenaBuffer(wsUploadWriter, wsArenaMark);
 
   // Stop WebSocket server
   if (wsServer) {
@@ -696,22 +745,22 @@ static unsigned long totalWriteTime = 0;
 static size_t writeCount = 0;
 
 static bool flushUploadBuffer(CrossPointWebServer::UploadState& state) {
-  if (state.bufferPos > 0 && state.file) {
-    esp_task_wdt_reset();  // Reset watchdog before potentially slow SD write
-    const unsigned long writeStart = millis();
-    const size_t written = state.file.write(state.buffer.data(), state.bufferPos);
-    totalWriteTime += millis() - writeStart;
-    writeCount++;
-    esp_task_wdt_reset();  // Reset watchdog after SD write
-
-    if (written != state.bufferPos) {
-      LOG_DBG("WEB", "[UPLOAD] Buffer flush failed: expected %d, wrote %d", state.bufferPos, written);
-      state.bufferPos = 0;
-      return false;
-    }
-    state.bufferPos = 0;
+  if (httpUploadWriter.used == 0 || !state.file) {
+    return true;
   }
-  return true;
+  esp_task_wdt_reset();  // Reset watchdog before potentially slow SD write
+  const unsigned long writeStart = millis();
+  const bool ok = httpUploadWriter.flush([&state](const uint8_t* data, size_t len) {
+    return state.file.write(data, len);
+  });
+  totalWriteTime += millis() - writeStart;
+  writeCount++;
+  esp_task_wdt_reset();  // Reset watchdog after SD write
+  state.bufferPos = httpUploadWriter.used;
+  if (!ok) {
+    LOG_DBG("WEB", "[UPLOAD] Buffer flush failed (short write)");
+  }
+  return ok;
 }
 
 void CrossPointWebServer::handleUpload(UploadState& state) const {
@@ -784,32 +833,36 @@ void CrossPointWebServer::handleUpload(UploadState& state) const {
     }
     esp_task_wdt_reset();
 
+    // Borrow a 32 KB coalescing buffer from globalScratchArena() for
+    // this upload. Only allocate when the arena is empty (LIFO bump
+    // arena): handleGetSettings() rewinds its own allocation on top
+    // of this buffer cleanly, and uploads never run concurrently.
+    // Falls back to unbuffered writes if the arena lacks 32 KB.
+    httpUploadWriter.reset();
+    httpArenaMark = kNoArenaMark;
+    acquireUploadArenaBuffer(httpUploadWriter, httpArenaMark, /*requireEmpty=*/true);
+
     LOG_DBG("WEB", "[UPLOAD] File created successfully: %s", filePath.c_str());
   } else if (upload.status == UPLOAD_FILE_WRITE) {
     if (state.file && state.error.isEmpty()) {
-      // Buffer incoming data and flush when buffer is full
-      // This reduces SD card write operations and improves throughput
-      const uint8_t* data = upload.buf;
-      size_t remaining = upload.currentSize;
-
-      while (remaining > 0) {
-        const size_t space = UploadState::UPLOAD_BUFFER_SIZE - state.bufferPos;
-        const size_t toCopy = (remaining < space) ? remaining : space;
-
-        memcpy(state.buffer.data() + state.bufferPos, data, toCopy);
-        state.bufferPos += toCopy;
-        data += toCopy;
-        remaining -= toCopy;
-
-        // Flush buffer when full
-        if (state.bufferPos >= UploadState::UPLOAD_BUFFER_SIZE) {
-          if (!flushUploadBuffer(state)) {
-            state.error = "Failed to write to SD card - disk may be full";
-            state.file.close();
-            return;
-          }
-        }
+      // Coalesce incoming data through the 32 KB arena-backed buffered
+      // writer (unbuffered fallback if the arena was unavailable).
+      auto flushFn = [&state](const uint8_t* data, size_t len) -> size_t {
+        esp_task_wdt_reset();  // Reset watchdog before potentially slow SD write
+        const unsigned long writeStart = millis();
+        const size_t written = state.file.write(data, len);
+        totalWriteTime += millis() - writeStart;
+        writeCount++;
+        esp_task_wdt_reset();  // Reset watchdog after SD write
+        return written;
+      };
+      if (!httpUploadWriter.write(upload.buf, upload.currentSize, flushFn)) {
+        state.error = "Failed to write to SD card - disk may be full";
+        state.file.close();
+        releaseUploadArenaBuffer(httpUploadWriter, httpArenaMark);
+        return;
       }
+      state.bufferPos = httpUploadWriter.used;
 
       state.size += upload.currentSize;
 
@@ -824,10 +877,12 @@ void CrossPointWebServer::handleUpload(UploadState& state) const {
     }
   } else if (upload.status == UPLOAD_FILE_END) {
     if (state.file) {
-      // Flush any remaining buffered data
+      // Flush any remaining buffered data before closing, then rewind
+      // the arena mark so the 32 KB buffer is returned.
       if (!flushUploadBuffer(state)) {
         state.error = "Failed to write final data to SD card";
       }
+      releaseUploadArenaBuffer(httpUploadWriter, httpArenaMark);
       state.file.close();
 
       if (state.error.isEmpty()) {
@@ -848,7 +903,8 @@ void CrossPointWebServer::handleUpload(UploadState& state) const {
       }
     }
   } else if (upload.status == UPLOAD_FILE_ABORTED) {
-    state.bufferPos = 0;  // Discard buffered data
+    releaseUploadArenaBuffer(httpUploadWriter, httpArenaMark);  // Discard buffered data
+    state.bufferPos = 0;
     if (state.file) {
       state.file.close();
       // Try to delete the incomplete file
@@ -1652,6 +1708,13 @@ void CrossPointWebServer::onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* 
             break;
           }
 
+          // Borrow a 32 KB coalescing buffer from globalScratchArena()
+          // for this upload (unbuffered fallback if < 32 KB remains).
+          // The remaining ~15 KB stays available for handleGetSettings().
+          wsUploadWriter.reset();
+          wsArenaMark = kNoArenaMark;
+          acquireUploadArenaBuffer(wsUploadWriter, wsArenaMark, /*requireEmpty=*/false);
+
           wsUploadClientNum = num;
           wsUploadInProgress = true;
           wsServer->sendTXT(num, "READY");
@@ -1675,17 +1738,18 @@ void CrossPointWebServer::onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* 
         wsServer->sendTXT(num, "ERROR:Upload overflow");
         return;
       }
+      auto flushFn = [](const uint8_t* data, size_t len) -> size_t { return wsUploadFile.write(data, len); };
       esp_task_wdt_reset();
-      size_t written = wsUploadFile.write(payload, length);
+      const bool ok = wsUploadWriter.write(payload, length, flushFn);
       esp_task_wdt_reset();
 
-      if (written != length) {
+      if (!ok) {
         abortWsUpload("WS");
         wsServer->sendTXT(num, "ERROR:Write failed - disk full?");
         return;
       }
 
-      wsUploadReceived += written;
+      wsUploadReceived += length;
 
       // Send progress update (every 64KB or at end)
       if (wsUploadReceived - wsLastProgressSent >= 65536 || wsUploadReceived >= wsUploadSize) {
@@ -1696,6 +1760,11 @@ void CrossPointWebServer::onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* 
 
       // Check if upload complete
       if (wsUploadReceived >= wsUploadSize) {
+        // Flush any remaining buffered bytes before closing, then
+        // rewind the arena mark so the 32 KB buffer is returned.
+        auto flushFn = [](const uint8_t* data, size_t len) -> size_t { return wsUploadFile.write(data, len); };
+        wsUploadWriter.flush(flushFn);
+        releaseUploadArenaBuffer(wsUploadWriter, wsArenaMark);
         wsUploadFile.close();
         wsUploadInProgress = false;
         wsUploadClientNum = 255;
