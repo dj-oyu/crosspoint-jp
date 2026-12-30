@@ -1,5 +1,8 @@
 #include "EspHttpServer.h"
 
+#include <Logging.h>
+#include <esp_heap_caps.h>
+
 #include <algorithm>
 #include <cstring>
 #include <new>
@@ -22,7 +25,14 @@ void EspHttpServer::begin() {
   if (wsCloseFn_) config.close_fn = wsCloseFn_;
   config.lru_purge_enable = true;
   config.uri_match_fn = httpd_uri_match_wildcard;
-  if (httpd_start(&server_, &config) != ESP_OK || !server_) return;
+  esp_err_t err = httpd_start(&server_, &config);
+  if (err != ESP_OK || !server_) {
+    LOG_ERR("HTTP", "httpd_start failed: %s (0x%x), free=%u max=%u", esp_err_to_name(err), (unsigned)err,
+            (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+            (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+    return;
+  }
+  LOG_INF("HTTP", "httpd_start OK on port %u", (unsigned)port_);
   if (wsHandler_) {
     httpd_uri_t wsUri{};
     wsUri.uri = wsUri_ ? wsUri_ : "/ws";
