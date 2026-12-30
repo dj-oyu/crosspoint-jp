@@ -17,10 +17,20 @@ void EspHttpServer::begin() {
   config.server_port = port_;
   config.ctrl_port = 32768;
   config.stack_size = 8192;
-  config.max_open_sockets = 5;
+  config.max_open_sockets = 6;
+  if (wsCloseFn_) config.close_fn = wsCloseFn_;
   config.lru_purge_enable = true;
   config.uri_match_fn = httpd_uri_match_wildcard;
   if (httpd_start(&server_, &config) != ESP_OK || !server_) return;
+  if (wsHandler_) {
+    httpd_uri_t wsUri{};
+    wsUri.uri = wsUri_ ? wsUri_ : "/ws";
+    wsUri.method = HTTP_GET;
+    wsUri.handler = wsHandler_;
+    wsUri.user_ctx = wsUserCtx_;
+    wsUri.is_websocket = true;
+    httpd_register_uri_handler(server_, &wsUri);
+  }
   httpd_uri_t uri{};
   uri.uri = "/*";
   uri.method = static_cast<httpd_method_t>(HTTP_ANY);
@@ -37,17 +47,28 @@ void EspHttpServer::stop() {
   handlers_.clear();
 }
 
-void EspHttpServer::on(const char* uri, HTTPMethod method, std::function<void()> handler,
-                        std::function<void()> uploadHandler) {
+void EspHttpServer::on(const char* uri, HTTPMethod method, HandlerFn handler, void* ctx, HandlerFn uploadHandler) {
   Route route;
   route.uri = String(uri ? uri : "");
   route.method = method;
-  route.handler = std::move(handler);
-  route.uploadHandler = std::move(uploadHandler);
+  route.handler = handler;
+  route.ctx = ctx;
+  route.uploadHandler = uploadHandler;
   routes_.push_back(std::move(route));
 }
 
-void EspHttpServer::onNotFound(std::function<void()> handler) { notFoundHandler_ = std::move(handler); }
+void EspHttpServer::onNotFound(HandlerFn handler, void* ctx) {
+  notFoundHandler_ = handler;
+  notFoundCtx_ = ctx;
+}
+
+void EspHttpServer::registerWebSocket(const char* uri, esp_err_t (*handler)(httpd_req_t*), void* userCtx,
+                                       void (*closeFn)(httpd_handle_t, int)) {
+  wsUri_ = uri;
+  wsHandler_ = handler;
+  wsUserCtx_ = userCtx;
+  wsCloseFn_ = closeFn;
+}
 
 void EspHttpServer::addHandler(RequestHandler* handler) {
   if (handler) handlers_.push_back(std::unique_ptr<RequestHandler>(handler));
@@ -246,21 +267,21 @@ void EspHttpServer::dispatch(httpd_req_t* req) {
         upload_.filename = String(filename.c_str());
         upload_.currentSize = 0;
         upload_.totalSize = contentLen;
-        if (matched->uploadHandler) matched->uploadHandler();
+        if (matched->uploadHandler) matched->uploadHandler(matched->ctx);
       };
       parser.onFileData = [this, matched, contentLen](const uint8_t* data, size_t len) {
         upload_.status = UPLOAD_FILE_WRITE;
         upload_.buf = data;
         upload_.currentSize = len;
         upload_.totalSize = contentLen;
-        if (matched->uploadHandler) matched->uploadHandler();
+        if (matched->uploadHandler) matched->uploadHandler(matched->ctx);
       };
       parser.onFileEnd = [this, &fileEnded, matched, contentLen]() {
         fileEnded = true;
         upload_.status = UPLOAD_FILE_END;
         upload_.currentSize = 0;
         upload_.totalSize = contentLen;
-        if (matched->uploadHandler) matched->uploadHandler();
+        if (matched->uploadHandler) matched->uploadHandler(matched->ctx);
       };
       char buf[kBodyChunkSize];
       size_t remaining = contentLen;
@@ -281,11 +302,11 @@ void EspHttpServer::dispatch(httpd_req_t* req) {
         upload_.status = UPLOAD_FILE_ABORTED;
         upload_.currentSize = 0;
         upload_.totalSize = contentLen;
-        if (matched->uploadHandler) matched->uploadHandler();
+        if (matched->uploadHandler) matched->uploadHandler(matched->ctx);
       } else if (!parser.done()) {
         parser.finish();
       }
-      if (matched->handler) matched->handler();
+      if (matched->handler) matched->handler(matched->ctx);
     } else if (contentLen > 0 && (method_ == HTTP_POST || method_ == HTTP_PUT)) {
       const size_t toRead = std::min(contentLen, kMaxPlainBody);
       std::vector<char> bodyBuf(toRead);
@@ -302,9 +323,9 @@ void EspHttpServer::dispatch(httpd_req_t* req) {
           args_.push_back(std::make_pair(String(pair.first.c_str()), String(pair.second.c_str())));
         }
       }
-      if (matched->handler) matched->handler();
+      if (matched->handler) matched->handler(matched->ctx);
     } else if (matched->handler) {
-      matched->handler();
+      matched->handler(matched->ctx);
     }
   } else {
     // 4. WebDAV-style handlers.
@@ -368,7 +389,7 @@ void EspHttpServer::dispatch(httpd_req_t* req) {
     if (!handled) {
       // 5. Not found.
       if (notFoundHandler_) {
-        notFoundHandler_();
+        notFoundHandler_(notFoundCtx_);
       } else {
         // 6. Default 404.
         send(404, "text/plain", "Not Found");

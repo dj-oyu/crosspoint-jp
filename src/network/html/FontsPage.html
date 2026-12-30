@@ -207,12 +207,10 @@
       }
     });
 
-    const WS_PORT = 81;
     const WS_CHUNK_SIZE = 4096;
 
     function getWsUrl() {
-      const host = window.location.hostname;
-      return `ws://${host}:${WS_PORT}/`;
+      return `ws://${location.host}/ws`;
     }
 
     function uploadFontWebSocket(file, uploadPath, onProgress) {

@@ -66,11 +66,9 @@ class CrossPointWebServer {
 
  private:
   std::unique_ptr<EspHttpServer> server = nullptr;
-  httpd_handle_t wsServer = nullptr;
   bool running = false;
   bool apMode = false;  // true when running in AP mode, false for STA mode
   uint16_t port = 80;
-  uint16_t wsPort = 81;  // WebSocket port
   int udpSock = -1;
 
   // WebSocket upload state
@@ -95,6 +93,8 @@ class CrossPointWebServer {
   void handleDownload() const;
   void handleUpload(UploadState& state) const;
   void handleUploadPost(UploadState& state) const;
+  static void uploadTrampoline(void* ctx);
+  static void uploadPostTrampoline(void* ctx);
   void handleCreateFolder() const;
   void handleRename() const;
   void handleMove() const;

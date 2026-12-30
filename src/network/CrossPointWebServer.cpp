@@ -269,6 +269,11 @@ bool isLanguageSettingKey(const char* key) { return key != nullptr && strcmp(key
 // - HomePageHtml (from html/HomePage.html)
 // - FilesPageHeaderHtml (from html/FilesPageHeader.html)
 // - FilesPageFooterHtml (from html/FilesPageFooter.html)
+template <typename T, void (T::*M)()> static void bind(void* ctx) {
+  auto* self = static_cast<T*>(ctx);
+  (self->*M)();
+}
+
 CrossPointWebServer::CrossPointWebServer() {}
 
 CrossPointWebServer::~CrossPointWebServer() { stop(); }
@@ -312,56 +317,48 @@ void CrossPointWebServer::begin() {
     return;
   }
 
-  // Setup routes
+  // Setup routes (function pointers + void* ctx: no std::function lambdas).
   LOG_DBG("WEB", "Setting up routes...");
-  server->on("/", HTTP_GET, [this] { handleRoot(); });
-  server->on("/files", HTTP_GET, [this] { handleFileList(); });
-  server->on("/js/jszip.min.js", HTTP_GET, [this] { handleJszip(); });
-  server->on("/js/aozora-epub.js", HTTP_GET, [this] { handleAozoraEpubJs(); });
-
-  server->on("/api/status", HTTP_GET, [this] { handleStatus(); });
-  server->on("/api/files", HTTP_GET, [this] { handleFileListData(); });
-  server->on("/download", HTTP_GET, [this] { handleDownload(); });
-
-  // Upload endpoint with special handling for multipart form data
-  server->on("/upload", HTTP_POST, [this] { handleUploadPost(upload); }, [this] { handleUpload(upload); });
-
-  // Create folder endpoint
-  server->on("/mkdir", HTTP_POST, [this] { handleCreateFolder(); });
-
-  // Rename file endpoint
-  server->on("/rename", HTTP_POST, [this] { handleRename(); });
-
-  // Move file endpoint
-  server->on("/move", HTTP_POST, [this] { handleMove(); });
-
-  // Delete file/folder endpoint
-  server->on("/delete", HTTP_POST, [this] { handleDelete(); });
-
-  // Settings endpoints
-  server->on("/settings", HTTP_GET, [this] { handleSettingsPage(); });
-  server->on("/api/settings", HTTP_GET, [this] { handleGetSettings(); });
-  server->on("/api/settings", HTTP_POST, [this] { handlePostSettings(); });
-
-  // Font management endpoints
-  server->on("/fonts", HTTP_GET, [this] { handleFontsPage(); });
-  server->on("/api/fonts", HTTP_GET, [this] { handleFontList(); });
-  server->on("/api/fonts/uploaded", HTTP_GET, [this] { handleFontUploaded(); });
-  server->on("/api/fonts/delete", HTTP_POST, [this] { handleFontDelete(); });
-
-  // Sleep image management endpoints
-  server->on("/sleep", HTTP_GET, [this] { handleSleepPage(); });
-  server->on("/api/sleep/images", HTTP_GET, [this] { handleSleepImageList(); });
-  server->on("/api/sleep/thumbnail", HTTP_GET, [this] { handleSleepThumbnail(); });
-  server->on("/api/sleep/delete", HTTP_POST, [this] { handleSleepDelete(); });
-
-  // WiFi credential management endpoints (CJK)
-  server->on("/api/wifi/scan", HTTP_GET, [this] { handleWifiScan(); });
-  server->on("/api/wifi/save", HTTP_POST, [this] { handleWifiSave(); });
-  server->on("/api/wifi/list", HTTP_GET, [this] { handleWifiList(); });
-  server->on("/api/wifi/delete", HTTP_POST, [this] { handleWifiDelete(); });
-
-  server->onNotFound([this] { handleNotFound(); });
+  struct RouteEntry {
+    const char* uri;
+    HTTPMethod method;
+    EspHttpServer::HandlerFn handler;
+    EspHttpServer::HandlerFn uploadHandler = nullptr;
+  };
+  static constexpr RouteEntry kRoutes[] = {
+      {"/", HTTP_GET, &bind<CrossPointWebServer, &CrossPointWebServer::handleRoot>},
+      {"/files", HTTP_GET, &bind<CrossPointWebServer, &CrossPointWebServer::handleFileList>},
+      {"/js/jszip.min.js", HTTP_GET, &bind<CrossPointWebServer, &CrossPointWebServer::handleJszip>},
+      {"/js/aozora-epub.js", HTTP_GET, &bind<CrossPointWebServer, &CrossPointWebServer::handleAozoraEpubJs>},
+      {"/api/status", HTTP_GET, &bind<CrossPointWebServer, &CrossPointWebServer::handleStatus>},
+      {"/api/files", HTTP_GET, &bind<CrossPointWebServer, &CrossPointWebServer::handleFileListData>},
+      {"/download", HTTP_GET, &bind<CrossPointWebServer, &CrossPointWebServer::handleDownload>},
+      {"/upload", HTTP_POST, &CrossPointWebServer::uploadPostTrampoline,
+       &CrossPointWebServer::uploadTrampoline},
+      {"/mkdir", HTTP_POST, &bind<CrossPointWebServer, &CrossPointWebServer::handleCreateFolder>},
+      {"/rename", HTTP_POST, &bind<CrossPointWebServer, &CrossPointWebServer::handleRename>},
+      {"/move", HTTP_POST, &bind<CrossPointWebServer, &CrossPointWebServer::handleMove>},
+      {"/delete", HTTP_POST, &bind<CrossPointWebServer, &CrossPointWebServer::handleDelete>},
+      {"/settings", HTTP_GET, &bind<CrossPointWebServer, &CrossPointWebServer::handleSettingsPage>},
+      {"/api/settings", HTTP_GET, &bind<CrossPointWebServer, &CrossPointWebServer::handleGetSettings>},
+      {"/api/settings", HTTP_POST, &bind<CrossPointWebServer, &CrossPointWebServer::handlePostSettings>},
+      {"/fonts", HTTP_GET, &bind<CrossPointWebServer, &CrossPointWebServer::handleFontsPage>},
+      {"/api/fonts", HTTP_GET, &bind<CrossPointWebServer, &CrossPointWebServer::handleFontList>},
+      {"/api/fonts/uploaded", HTTP_GET, &bind<CrossPointWebServer, &CrossPointWebServer::handleFontUploaded>},
+      {"/api/fonts/delete", HTTP_POST, &bind<CrossPointWebServer, &CrossPointWebServer::handleFontDelete>},
+      {"/sleep", HTTP_GET, &bind<CrossPointWebServer, &CrossPointWebServer::handleSleepPage>},
+      {"/api/sleep/images", HTTP_GET, &bind<CrossPointWebServer, &CrossPointWebServer::handleSleepImageList>},
+      {"/api/sleep/thumbnail", HTTP_GET, &bind<CrossPointWebServer, &CrossPointWebServer::handleSleepThumbnail>},
+      {"/api/sleep/delete", HTTP_POST, &bind<CrossPointWebServer, &CrossPointWebServer::handleSleepDelete>},
+      {"/api/wifi/scan", HTTP_GET, &bind<CrossPointWebServer, &CrossPointWebServer::handleWifiScan>},
+      {"/api/wifi/save", HTTP_POST, &bind<CrossPointWebServer, &CrossPointWebServer::handleWifiSave>},
+      {"/api/wifi/list", HTTP_GET, &bind<CrossPointWebServer, &CrossPointWebServer::handleWifiList>},
+      {"/api/wifi/delete", HTTP_POST, &bind<CrossPointWebServer, &CrossPointWebServer::handleWifiDelete>},
+  };
+  for (const auto& route : kRoutes) {
+    server->on(route.uri, route.method, route.handler, this, route.uploadHandler);
+  }
+  server->onNotFound(&bind<CrossPointWebServer, &CrossPointWebServer::handleNotFound>, this);
   LOG_DBG("WEB", "[MEM] Free heap after route setup: %d bytes", ESP.getFreeHeap());
 
   // Collect WebDAV headers and register handler
@@ -370,39 +367,14 @@ void CrossPointWebServer::begin() {
   server->addHandler(new WebDAVHandler());  // Note: WebDAVHandler will be deleted by WebServer when server is stopped
   LOG_DBG("WEB", "WebDAV handler initialized");
 
+  // Unified WebSocket on the same port-80 server (no second httpd task).
+  wsInstance = this;
+  server->registerWebSocket("/ws", wsHandlerCallback, this, wsCloseCallback);
+
   server->begin();
 
   if (!arenaMutex) {
     arenaMutex = xSemaphoreCreateMutex();
-  }
-
-  // Start WebSocket server for fast binary uploads (esp_http_server)
-  LOG_DBG("WEB", "Starting WebSocket server on port %d...", wsPort);
-  wsInstance = const_cast<CrossPointWebServer*>(this);
-  httpd_config_t wsConfig = HTTPD_DEFAULT_CONFIG();
-  wsConfig.server_port = wsPort;
-  wsConfig.ctrl_port = 32769;
-  wsConfig.stack_size = 6144;
-  wsConfig.max_open_sockets = 4;
-  wsConfig.lru_purge_enable = true;
-  wsConfig.close_fn = wsCloseCallback;
-  if (httpd_start(&wsServer, &wsConfig) == ESP_OK && wsServer) {
-    httpd_uri_t wsUri{};
-    wsUri.uri = "/";
-    wsUri.method = HTTP_GET;
-    wsUri.handler = wsHandlerCallback;
-    wsUri.user_ctx = this;
-    wsUri.is_websocket = true;
-    if (httpd_register_uri_handler(wsServer, &wsUri) == ESP_OK) {
-      LOG_DBG("WEB", "WebSocket server started");
-    } else {
-      LOG_ERR("WEB", "Failed to register WebSocket URI handler");
-      httpd_stop(wsServer);
-      wsServer = nullptr;
-    }
-  } else {
-    LOG_ERR("WEB", "Failed to start WebSocket server");
-    wsServer = nullptr;
   }
 
   udpSock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
@@ -427,8 +399,18 @@ void CrossPointWebServer::begin() {
   // Show the correct IP based on network mode
   const String ipAddr = apMode ? WiFi.softAPIP().toString() : WiFi.localIP().toString();
   LOG_DBG("WEB", "Access at http://%s/", ipAddr.c_str());
-  LOG_DBG("WEB", "WebSocket at ws://%s:%d/", ipAddr.c_str(), wsPort);
+  LOG_DBG("WEB", "WebSocket at ws://%s/ws", ipAddr.c_str());
   LOG_DBG("WEB", "[MEM] Free heap after server.begin(): %d bytes", ESP.getFreeHeap());
+}
+
+void CrossPointWebServer::uploadTrampoline(void* ctx) {
+  auto* self = static_cast<CrossPointWebServer*>(ctx);
+  if (self) self->handleUpload(self->upload);
+}
+
+void CrossPointWebServer::uploadPostTrampoline(void* ctx) {
+  auto* self = static_cast<CrossPointWebServer*>(ctx);
+  if (self) self->handleUploadPost(self->upload);
 }
 
 void CrossPointWebServer::abortWsUpload(const char* tag) {
@@ -458,23 +440,18 @@ void CrossPointWebServer::stop() {
 
   LOG_DBG("WEB", "[MEM] Free heap before stop: %d bytes", ESP.getFreeHeap());
 
-  // Stop the WebSocket server first so the httpd task has fully exited
-  // before any arena release / upload abort below touches shared state.
-  if (wsServer) {
-    LOG_DBG("WEB", "Stopping WebSocket server...");
-    httpd_stop(wsServer);
-    wsServer = nullptr;
-    wsInstance = nullptr;
-    LOG_DBG("WEB", "WebSocket server stopped");
-  }
+  // Brief delay to allow any in-flight handleClient() calls to complete
+  delay(20);
 
-  // Close any in-progress WebSocket upload and remove partial file
+  server->stop();  // single httpd_stop() stops both HTTP and WS
+  wsInstance = nullptr;
+  LOG_DBG("WEB", "[MEM] Free heap after server->stop(): %d bytes", ESP.getFreeHeap());
+
+  // Clean up in-progress WebSocket upload and arena marks only after the
+  // httpd task has fully exited.
   if (wsUploadInProgress && wsUploadFile) {
     abortWsUpload("WEB");
   }
-  // Discard any buffered HTTP upload data and rewind its arena mark
-  // (stop() may race an in-flight multipart upload); also guarantee no
-  // WS arena mark is left un-rewound.
   releaseUploadArenaBuffer(httpUploadWriter, httpArenaMark);
   releaseUploadArenaBuffer(wsUploadWriter, wsArenaMark);
 
@@ -487,12 +464,6 @@ void CrossPointWebServer::stop() {
     vSemaphoreDelete(arenaMutex);
     arenaMutex = nullptr;
   }
-
-  // Brief delay to allow any in-flight handleClient() calls to complete
-  delay(20);
-
-  server->stop();
-  LOG_DBG("WEB", "[MEM] Free heap after server->stop(): %d bytes", ESP.getFreeHeap());
 
   // Brief delay before deletion
   delay(10);
@@ -541,7 +512,7 @@ void CrossPointWebServer::handleClient() {
         if (hostname.isEmpty()) {
           hostname = "crosspoint";
         }
-        String message = "crosspoint (on " + hostname + ");" + String(wsPort);
+        String message = "crosspoint (on " + hostname + ");" + String(port);
         sendto(udpSock, message.c_str(), message.length(), 0, reinterpret_cast<sockaddr*>(&remote), remoteLen);
       }
     }

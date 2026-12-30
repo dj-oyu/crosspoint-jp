@@ -6,7 +6,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <memory>
 #include <string>
 #include <utility>
@@ -86,9 +85,11 @@ class EspHttpServer {
   void stop();
   void handleClient() {}
 
-  void on(const char* uri, HTTPMethod method, std::function<void()> handler,
-          std::function<void()> uploadHandler = nullptr);
-  void onNotFound(std::function<void()> handler);
+  using HandlerFn = void (*)(void*);
+  void on(const char* uri, HTTPMethod method, HandlerFn handler, void* ctx, HandlerFn uploadHandler = nullptr);
+  void onNotFound(HandlerFn handler, void* ctx);
+  void registerWebSocket(const char* uri, esp_err_t (*handler)(httpd_req_t*), void* userCtx,
+                         void (*closeFn)(httpd_handle_t, int) = nullptr);
   void addHandler(RequestHandler* handler);
   void collectHeaders(const char* headerKeys[], size_t headerKeysCount);
 
@@ -112,8 +113,9 @@ class EspHttpServer {
   struct Route {
     String uri;
     HTTPMethod method = HTTP_GET;
-    std::function<void()> handler;
-    std::function<void()> uploadHandler;
+    HandlerFn handler = nullptr;
+    void* ctx = nullptr;
+    HandlerFn uploadHandler = nullptr;
   };
 
   static esp_err_t dispatchCallback(httpd_req_t* req);
@@ -126,7 +128,12 @@ class EspHttpServer {
   httpd_handle_t server_ = nullptr;
 
   std::vector<Route> routes_;
-  std::function<void()> notFoundHandler_;
+  HandlerFn notFoundHandler_ = nullptr;
+  void* notFoundCtx_ = nullptr;
+  const char* wsUri_ = nullptr;
+  esp_err_t (*wsHandler_)(httpd_req_t*) = nullptr;
+  void* wsUserCtx_ = nullptr;
+  void (*wsCloseFn_)(httpd_handle_t, int) = nullptr;
   std::vector<std::unique_ptr<RequestHandler>> handlers_;
   std::vector<String> collectedHeaderKeys_;
 
