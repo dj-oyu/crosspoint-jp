@@ -756,8 +756,25 @@ void CrossPointWebServer::handleDownload() const {
   server->send(200, contentType.c_str(), "");
 
   auto client = server->client();
-  const size_t chunkSize = 4096;
-  uint8_t buffer[chunkSize];
+  // Use 4 KB from globalScratchArena() (backed by 48 KB frameBuffer0) instead
+  // of a 4 KB stack array that overflows the 8 KB httpd task stack.
+  struct DownloadArenaGuard {
+    explicit DownloadArenaGuard(SemaphoreHandle_t m) : mutex(m) {
+      if (mutex) xSemaphoreTake(mutex, portMAX_DELAY);
+    }
+    ~DownloadArenaGuard() {
+      if (mutex) xSemaphoreGive(mutex);
+    }
+    SemaphoreHandle_t mutex;
+  } lockGuard(arenaMutex);
+  ScratchArena::Scope arenaScope(globalScratchArena());
+  size_t chunkSize = 4096;
+  uint8_t* buffer = globalScratchArena().allocArray<uint8_t>(chunkSize);
+  uint8_t fallbackBuf[512];
+  if (!buffer) {
+    buffer = fallbackBuf;
+    chunkSize = sizeof(fallbackBuf);
+  }
 
   bool downloadOk = true;
   while (downloadOk && file.available()) {
