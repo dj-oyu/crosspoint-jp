@@ -1419,9 +1419,18 @@ void GfxRenderer::fillPolygon(const int* xPoints, const int* yPoints, int numPoi
 // For performance measurement (using static to allow "const" methods)
 static unsigned long start_ms = 0;
 
+uint8_t* GfxRenderer::borrowFrameBuffer(size_t* outSize) const {
+  if (!frameBuffer || frameBufferBorrowed) return nullptr;
+  freeBwBufferChunks();  // a stored BW stash would dangle over the borrowed buffer
+  frameBufferBorrowed = true;
+  if (outSize) *outSize = frameBufferSize;
+  return frameBuffer;
+}
+
 void GfxRenderer::releaseFrameBuffer() const {
   if (!frameBuffer) return;  // already released
   freeBwBufferChunks();      // a stored BW stash would dangle over the freed buffer
+  if (frameBufferBorrowed) return;  // borrowed: keep the pinned buffer alive
   display.releaseFrameBuffer();
   frameBuffer = nullptr;
 }

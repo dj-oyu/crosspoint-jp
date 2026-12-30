@@ -16,7 +16,7 @@
 
 /*
  * When esp_crt_bundle.h is included, it points to the wrong header file
- * (something under WiFiClientSecure) because our framework is based on the
+ * (something under the secure client) because our framework is based on the
  * Arduino platform. To manage this obstacle, don't include anything, just
  * extern and it will point to the correct one.
  */
@@ -162,7 +162,7 @@ constexpr int HTTP_TX_BUF_LARGE = 1536;
 // Per-socket-op timeout. Some OPDS download endpoints are slow to send headers
 // (>15s) and chunked catalogs stall mid-body, so 15s killed them. 60s gives
 // slow servers room. esp_http_client's timeout_ms is uint32, so unlike Arduino
-// HTTPClient's uint16 setTimeout it doesn't silently truncate.
+// the Arduino client's uint16 setTimeout it doesn't silently truncate.
 constexpr int HTTP_TIMEOUT_MS = 60000;
 constexpr size_t READ_CHUNK = 1024;
 constexpr int MAX_REDIRECTS = 5;

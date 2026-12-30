@@ -98,15 +98,16 @@ void CrossPointWebServerActivity::onExit() {
   WiFi.mode(WIFI_OFF);
   delay(30);  // Allow WiFi hardware to power down
 
-  // Re-acquire the 50 KB ScratchArena AFTER Wi-Fi/WebServer/mDNS have released
-  // their heap. Unlike frameBuffer0 (which stays permanently pinned to prevent
-  // null-deref crashes if fragmented), ScratchArena has safe chunked/heap
-  // fallbacks everywhere if a 50 KB contiguous block is temporarily unavailable.
-  if (!globalScratchArena().isInitialized()) {
-    if (!globalScratchArena().init(50000)) {
-      LOG_ERR("WEBACT", "ScratchArena re-init deferred (free=%d, maxAlloc=%d)", ESP.getFreeHeap(),
-              ESP.getMaxAllocHeap());
-    }
+  // Detach the borrowed framebuffer (non-owning release: does NOT free it)
+  // and un-borrow frameBuffer0, then re-acquire the 50 KB ScratchArena AFTER
+  // Wi-Fi/WebServer/mDNS have released their heap. Unlike frameBuffer0 (which
+  // stays permanently pinned to prevent null-deref crashes if fragmented),
+  // ScratchArena has safe chunked/heap fallbacks everywhere if a 50 KB
+  // contiguous block is temporarily unavailable.
+  globalScratchArena().release();
+  renderer.returnFrameBuffer();
+  if (!globalScratchArena().init(50000)) {
+    LOG_ERR("WEBACT", "ScratchArena re-init failed (free=%d, maxAlloc=%d)", ESP.getFreeHeap(), ESP.getMaxAllocHeap());
   }
 
   LOG_DBG("WEBACT", "Free heap at onExit end: %d bytes", ESP.getFreeHeap());
@@ -359,6 +360,12 @@ void CrossPointWebServerActivity::render(RenderLock&&) {
   // Only render our own UI when server is running
   // Subactivities handle their own rendering
   if (state == WebServerActivityState::SERVER_RUNNING || state == WebServerActivityState::AP_STARTING) {
+    // Before any redraw: detach the borrowed framebuffer so clearScreen()
+    // repaints the pinned buffer white instead of painting into the arena.
+    if (renderer.isFrameBufferBorrowed()) {
+      globalScratchArena().release();
+      renderer.returnFrameBuffer();
+    }
     renderer.clearScreen();
     const auto& metrics = UITheme::getInstance().getMetrics();
     // ボタンヒント領域を除いたコンテンツ矩形（横向きではヒントが短辺側に来る）
@@ -381,12 +388,17 @@ void CrossPointWebServerActivity::render(RenderLock&&) {
     }
     renderer.displayBuffer();
     if (state == WebServerActivityState::SERVER_RUNNING && globalScratchArena().isInitialized() &&
-        globalScratchArena().used() == 0) {
-      // Hand the 50 KB ScratchArena back to the heap for Wi-Fi/HTTP/TLS while
-      // keeping frameBuffer0 permanently pinned (immune to fragmentation OOM).
+        globalScratchArena().used() == 0 && !renderer.isFrameBufferBorrowed()) {
+      // Hand the 50 KB ScratchArena back to the heap for Wi-Fi/HTTP/TLS, then
+      // re-attach the arena to the pinned frameBuffer0 (48 KB) so
+      // handleGetSettings() etc. keep working with zero fragmentation risk.
       globalScratchArena().release();
-      LOG_DBG("WEBACT", "ScratchArena released for WebServer; free heap: %d bytes, max alloc heap: %d bytes",
-              ESP.getFreeHeap(), ESP.getMaxAllocHeap());
+      size_t fbSize = 0;
+      if (uint8_t* fb = renderer.borrowFrameBuffer(&fbSize)) {
+        globalScratchArena().attach(fb, fbSize);
+        LOG_DBG("WEBACT", "ScratchArena attached to frameBuffer0 (%zu bytes); free heap: %d bytes, max alloc heap: %d bytes",
+                fbSize, ESP.getFreeHeap(), ESP.getMaxAllocHeap());
+      }
     }
   }
 }
