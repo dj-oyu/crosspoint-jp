@@ -15,8 +15,8 @@
 #include <I18n.h>
 #include <Logging.h>
 #include <ScratchArena.h>
+#include <HalI2C.h>
 #include <SPI.h>
-#include <Wire.h>
 #include <builtinFonts/all.h>
 #include <esp_task_wdt.h>
 #include <sys/time.h>
@@ -219,17 +219,10 @@ static void appendPowerLog(const char* event) {
   uint16_t voltageMv = 0;
   int16_t currentMa = 0;
   if (gpio.deviceIsX3()) {
-    Wire.beginTransmission(0x55);
-    Wire.write(0x08);  // BQ27220_VOLT_REG
-    if (Wire.endTransmission(false) == 0 &&
-        Wire.requestFrom(static_cast<uint8_t>(0x55), static_cast<uint8_t>(2)) == 2) {
-      voltageMv = Wire.read() | (static_cast<uint16_t>(Wire.read()) << 8);
-    }
-    Wire.beginTransmission(0x55);
-    Wire.write(0x0C);  // BQ27220_CUR_REG
-    if (Wire.endTransmission(false) == 0 &&
-        Wire.requestFrom(static_cast<uint8_t>(0x55), static_cast<uint8_t>(2)) == 2) {
-      currentMa = static_cast<int16_t>(Wire.read() | (static_cast<uint16_t>(Wire.read()) << 8));
+    HalI2C::readReg16LE(0x55, 0x08, &voltageMv);  // BQ27220_VOLT_REG
+    uint16_t rawCur = 0;
+    if (HalI2C::readReg16LE(0x55, 0x0C, &rawCur)) {  // BQ27220_CUR_REG
+      currentMa = static_cast<int16_t>(rawCur);
     }
   }
 

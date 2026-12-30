@@ -1,9 +1,9 @@
 #include <BoardConfig.h>
 #include <HalSys.h>
 #include <HalGPIO.h>
+#include <HalI2C.h>
 #include <Logging.h>
 #include <SPI.h>
-#include <Wire.h>
 #include <XteinkDetect.h>
 #include <driver/gpio.h>
 #include <nvs.h>
@@ -27,36 +27,9 @@ struct X3ProbeResult {
   }
 };
 
-bool readI2CReg8(uint8_t addr, uint8_t reg, uint8_t* outValue) {
-  Wire.beginTransmission(addr);
-  Wire.write(reg);
-  if (Wire.endTransmission(false) != 0) {
-    return false;
-  }
-  if (Wire.requestFrom(addr, static_cast<uint8_t>(1), static_cast<uint8_t>(true)) < 1) {
-    return false;
-  }
-  *outValue = Wire.read();
-  return true;
-}
+bool readI2CReg8(uint8_t addr, uint8_t reg, uint8_t* outValue) { return HalI2C::readReg8(addr, reg, outValue); }
 
-bool readI2CReg16LE(uint8_t addr, uint8_t reg, uint16_t* outValue) {
-  Wire.beginTransmission(addr);
-  Wire.write(reg);
-  if (Wire.endTransmission(false) != 0) {
-    return false;
-  }
-  if (Wire.requestFrom(addr, static_cast<uint8_t>(2), static_cast<uint8_t>(true)) < 2) {
-    while (Wire.available()) {
-      Wire.read();
-    }
-    return false;
-  }
-  const uint8_t lo = Wire.read();
-  const uint8_t hi = Wire.read();
-  *outValue = (static_cast<uint16_t>(hi) << 8) | lo;
-  return true;
-}
+bool readI2CReg16LE(uint8_t addr, uint8_t reg, uint16_t* outValue) { return HalI2C::readReg16LE(addr, reg, outValue); }
 
 bool readBQ27220CurrentMA(int16_t* outCurrent) {
   uint16_t raw = 0;
@@ -106,14 +79,13 @@ bool probeQMI8658Signature() {
 
 X3ProbeResult runX3ProbePass() {
   X3ProbeResult result;
-  Wire.begin(X3_I2C_SDA, X3_I2C_SCL, X3_I2C_FREQ);
-  Wire.setTimeOut(6);
+  HalI2C::begin(X3_I2C_SDA, X3_I2C_SCL, X3_I2C_FREQ, 6);
 
   result.bq27220 = probeBQ27220Signature();
   result.ds3231 = probeDS3231Signature();
   result.qmi8658 = probeQMI8658Signature();
 
-  Wire.end();
+  HalI2C::end();
   gpio_set_direction(static_cast<gpio_num_t>(20), GPIO_MODE_INPUT);
   gpio_set_pull_mode(static_cast<gpio_num_t>(20), GPIO_FLOATING);
   gpio_set_direction(static_cast<gpio_num_t>(0), GPIO_MODE_INPUT);
