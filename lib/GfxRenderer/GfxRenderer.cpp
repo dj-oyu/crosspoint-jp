@@ -6,6 +6,7 @@
 #include <HalGPIO.h>
 #include <Logging.h>
 #include <SdCardFont.h>
+#include <ScratchArena.h>
 #include <Utf8.h>
 
 #include <algorithm>
@@ -1418,7 +1419,25 @@ void GfxRenderer::fillPolygon(const int* xPoints, const int* yPoints, int numPoi
 // For performance measurement (using static to allow "const" methods)
 static unsigned long start_ms = 0;
 
+void GfxRenderer::releaseFrameBuffer() const {
+  if (!frameBuffer) return;  // already released
+  freeBwBufferChunks();      // a stored BW stash would dangle over the freed buffer
+  display.releaseFrameBuffer();
+  frameBuffer = nullptr;
+}
+
+bool GfxRenderer::reacquireFrameBuffer() const {
+  if (frameBuffer) return true;  // already present; don't re-alloc/clear the live frame
+  if (!display.reacquireFrameBuffer()) {
+    frameBuffer = nullptr;
+    return false;
+  }
+  frameBuffer = display.getFrameBuffer();
+  return frameBuffer != nullptr;
+}
+
 void GfxRenderer::clearScreen(const uint8_t color) const {
+  if (!frameBuffer && !reacquireFrameBuffer()) return;  // self-heal a released buffer; bail if still null
   start_ms = millis();
   // Dark mode: invert the default white (0xFF) background to black (0x00).
   // Grayscale prep passes clearScreen(0x00) and is not affected.
@@ -2448,7 +2467,12 @@ void GfxRenderer::displayGrayBuffer(const bool turnOffScreen, const bool darkMod
   display.displayGrayBuffer(turnOffScreen);
 }
 
-void GfxRenderer::freeBwBufferChunks() {
+void GfxRenderer::freeBwBufferChunks() const {
+  if (bwArenaBuffer) {
+    bwArenaBuffer = nullptr;
+    globalScratchArena().rewind(bwArenaMark);
+    return;
+  }
   for (auto& bwBufferChunk : bwBufferChunks) {
     if (bwBufferChunk) {
       free(bwBufferChunk);
@@ -2464,6 +2488,19 @@ void GfxRenderer::freeBwBufferChunks() {
  * Returns true if buffer was stored successfully, false if allocation failed.
  */
 bool GfxRenderer::storeBwBuffer() {
+  // Fast path: borrow one contiguous slice from the scratch arena (it is
+  // empty at this point, since display phases are mutually exclusive).
+  if (frameBuffer && globalScratchArena().isInitialized() && globalScratchArena().used() == 0 &&
+      globalScratchArena().remaining() >= frameBufferSize) {
+    const size_t mark = globalScratchArena().mark();
+    if (uint8_t* arenaBuffer = static_cast<uint8_t*>(globalScratchArena().alloc(frameBufferSize))) {
+      memcpy(arenaBuffer, frameBuffer, frameBufferSize);
+      bwArenaBuffer = arenaBuffer;
+      bwArenaMark = mark;
+      LOG_DBG("GFX", "Stored BW buffer in ScratchArena (%zu bytes)", frameBufferSize);
+      return true;
+    }
+  }
   // Allocate and copy each chunk
   for (size_t i = 0; i < bwBufferChunks.size(); i++) {
     // Check if any chunks are already allocated
@@ -2497,6 +2534,16 @@ bool GfxRenderer::storeBwBuffer() {
  * Uses chunked restoration to match chunked storage.
  */
 void GfxRenderer::restoreBwBuffer() {
+  if (bwArenaBuffer) {
+    if (frameBuffer) {
+      memcpy(frameBuffer, bwArenaBuffer, frameBufferSize);
+    }
+    display.cleanupGrayscaleBuffers(frameBuffer);
+    bwArenaBuffer = nullptr;
+    globalScratchArena().rewind(bwArenaMark);
+    LOG_DBG("GFX", "Restored BW buffer from ScratchArena");
+    return;
+  }
   // Check if all chunks are allocated
   bool missingChunks = false;
   for (const auto& bwBufferChunk : bwBufferChunks) {

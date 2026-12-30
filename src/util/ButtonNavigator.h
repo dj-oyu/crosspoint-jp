@@ -13,6 +13,7 @@ class ButtonNavigator final {
   const uint16_t continuousIntervalMs;
   uint32_t lastContinuousNavTime = 0;
   static const MappedInputManager* mappedInput;
+  static uint32_t lastRenderEndTime;
 
   [[nodiscard]] bool shouldNavigateContinuously() const;
 
@@ -21,6 +22,7 @@ class ButtonNavigator final {
       : continuousStartMs(continuousStartMs), continuousIntervalMs(continuousIntervalMs) {}
 
   static void setMappedInputManager(const MappedInputManager& mappedInputManager) { mappedInput = &mappedInputManager; }
+  static void notifyRenderCompleted();
 
   void onNext(const Callback& callback);
   void onPrevious(const Callback& callback);

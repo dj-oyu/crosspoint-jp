@@ -1,6 +1,9 @@
 #include "ButtonNavigator.h"
 
 const MappedInputManager* ButtonNavigator::mappedInput = nullptr;
+uint32_t ButtonNavigator::lastRenderEndTime = 0;
+
+void ButtonNavigator::notifyRenderCompleted() { lastRenderEndTime = millis(); }
 
 void ButtonNavigator::onNext(const Callback& callback) {
   onNextPress(callback);
@@ -35,6 +38,7 @@ void ButtonNavigator::onPress(const Buttons& buttons, const Callback& callback) 
   });
 
   if (wasPressed) {
+    lastContinuousNavTime = millis();
     callback();
   }
 }
@@ -66,6 +70,15 @@ void ButtonNavigator::onContinuous(const Buttons& buttons, const Callback& callb
 
 bool ButtonNavigator::shouldNavigateContinuously() const {
   if (!mappedInput) return false;
+
+  // Under single-task synchronous rendering, displayBuffer() blocks loopTask
+  // for ~500ms. Require a short post-render settle window (60ms) so hardware
+  // debounce can detect a button that was released during the render before
+  // continuous auto-repeat is allowed to fire.
+  constexpr uint32_t kPostRenderSettleMs = 60;
+  if (lastRenderEndTime != 0 && (millis() - lastRenderEndTime) < kPostRenderSettleMs) {
+    return false;
+  }
 
   const bool buttonHeldLongEnough = mappedInput->getHeldTime() > continuousStartMs;
   const bool navigationIntervalElapsed = (millis() - lastContinuousNavTime) > continuousIntervalMs;

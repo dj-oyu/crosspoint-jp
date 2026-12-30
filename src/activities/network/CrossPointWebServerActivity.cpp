@@ -97,6 +97,12 @@ void CrossPointWebServerActivity::onExit() {
   WiFi.mode(WIFI_OFF);
   delay(30);  // Allow WiFi hardware to power down
 
+  // Restore framebuffer AFTER Wi-Fi/WebServer/mDNS have released their heap,
+  // ensuring the 48 KB contiguous allocation always succeeds.
+  if (!renderer.reacquireFrameBuffer()) {
+    LOG_ERR("WEBACT", "Failed to reacquire framebuffer on exit!");
+  }
+
   LOG_DBG("WEBACT", "Free heap at onExit end: %d bytes", ESP.getFreeHeap());
 }
 
@@ -344,6 +350,9 @@ void CrossPointWebServerActivity::loop() {
 }
 
 void CrossPointWebServerActivity::render(RenderLock&&) {
+  // The framebuffer may have been released after the last static render
+  // (see below); restore it before any drawing. clearScreen() also self-heals.
+  renderer.reacquireFrameBuffer();
   // Only render our own UI when server is running
   // Subactivities handle their own rendering
   if (state == WebServerActivityState::SERVER_RUNNING || state == WebServerActivityState::AP_STARTING) {
@@ -368,6 +377,14 @@ void CrossPointWebServerActivity::render(RenderLock&&) {
                         text);
     }
     renderer.displayBuffer();
+    if (state == WebServerActivityState::SERVER_RUNNING) {
+      // The static server-running screen is now on the panel (retained with
+      // zero power); hand the ~48 KB framebuffer back to Wi-Fi/HTTP/TLS.
+      // Restored at the top of the next render() and unconditionally in onExit().
+      renderer.releaseFrameBuffer();
+      LOG_DBG("WEBACT", "Framebuffer released; free heap: %d bytes, max alloc heap: %d bytes", ESP.getFreeHeap(),
+              ESP.getMaxAllocHeap());
+    }
   }
 }
 

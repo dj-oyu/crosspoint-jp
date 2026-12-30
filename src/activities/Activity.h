@@ -33,11 +33,10 @@ class Activity {
 
   virtual void render(RenderLock&&) {}
 
-  // If immediate is true, the update will be triggered immediately.
-  // Otherwise, it will be deferred until the end of the current loop iteration.
+  // Mark a render as requested; loop() renders synchronously on loopTask.
   virtual void requestUpdate(bool immediate = false);
 
-  // Request an immediate render and block until it completes.
+  // Render synchronously right away (no-op if a render is already in progress).
   virtual void requestUpdateAndWait();
 
   virtual bool skipLoopDelay() { return false; }

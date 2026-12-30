@@ -47,12 +47,14 @@ class GfxRenderer {
   RenderMode renderMode;
   Orientation orientation;
   bool fadingFix;
-  uint8_t* frameBuffer = nullptr;
+  mutable uint8_t* frameBuffer = nullptr;
   uint16_t panelWidth = HalDisplay::DISPLAY_WIDTH;
   uint16_t panelHeight = HalDisplay::DISPLAY_HEIGHT;
   uint16_t panelWidthBytes = HalDisplay::DISPLAY_WIDTH_BYTES;
   uint32_t frameBufferSize = HalDisplay::BUFFER_SIZE;
-  std::vector<uint8_t*> bwBufferChunks;
+  mutable std::vector<uint8_t*> bwBufferChunks;
+  mutable uint8_t* bwArenaBuffer = nullptr;  // Non-null when the BW buffer lives in globalScratchArena()
+  mutable size_t bwArenaMark = 0;
   std::map<int, EpdFontFamily> fontMap;
   // Mutable because ensureSdCardFontReady() is const (called from layout code
   // that holds a const GfxRenderer&) but triggers SD card reads and heap
@@ -96,7 +98,7 @@ class GfxRenderer {
   bool isReaderFont(int fontId) const;
   // Get effective font ID, handling fallback for external reader font IDs
   int getEffectiveFontId(int fontId) const;
-  void freeBwBufferChunks();
+  void freeBwBufferChunks() const;
   template <Color color>
   void drawPixelDither(int x, int y) const;
   template <Color color>
@@ -190,6 +192,28 @@ class GfxRenderer {
   int8_t getCjkSpacing() const { return cjkSpacing; }
   void setReaderFallbackFontId(int fontId) { readerFallbackFontId = fontId; }
   int getReaderFallbackFontId() const { return readerFallbackFontId; }
+
+  // Temporary framebuffer release/reacquire: once a static screen has been
+  // flushed to the panel, releaseFrameBuffer() hands the ~48 KB back to the
+  // heap (Wi-Fi/HTTP/TLS) until reacquireFrameBuffer() before the next draw.
+  // releaseFrameBuffer() is idempotent; reacquireFrameBuffer() returns false
+  // on allocation failure. clearScreen() self-heals a released buffer.
+  void releaseFrameBuffer() const;
+  bool reacquireFrameBuffer() const;
+  bool hasFrameBuffer() const { return frameBuffer != nullptr; }
+
+  // RAII scope: releases the framebuffer on construction and reacquires it
+  // on destruction. Only valid for headless phases with no drawing/display.
+  class FrameBufferSuspendScope {
+   public:
+    explicit FrameBufferSuspendScope(GfxRenderer& renderer) : renderer_(renderer) { renderer_.releaseFrameBuffer(); }
+    ~FrameBufferSuspendScope() { renderer_.reacquireFrameBuffer(); }
+    FrameBufferSuspendScope(const FrameBufferSuspendScope&) = delete;
+    FrameBufferSuspendScope& operator=(const FrameBufferSuspendScope&) = delete;
+
+   private:
+    GfxRenderer& renderer_;
+  };
 
   // Screen ops
   int getScreenWidth() const;

@@ -813,6 +813,11 @@ void EpubReaderActivity::render(RenderLock&& lock) {
       const int headingFontIds[6] = {
           SETTINGS.getHeadingFontId(1, verticalMode), SETTINGS.getHeadingFontId(2, verticalMode), 0, 0, 0, 0};
 
+      // Audit: do NOT suspend the framebuffer around createSectionFile() —
+      // popupFn draws an "Indexing" popup into the renderer mid-build
+      // (ChapterHtmlSlimParser calls it for sections >= MIN_SIZE_FOR_POPUP).
+      // The silent-indexing call below passes popupFn=nullptr, so only that
+      // path would be safe to suspend; leaving it unsuspended for simplicity.
       if (!section->createSectionFile(SETTINGS.getReaderFontId(verticalMode), lineCompression, ds.extraParagraphSpacing,
                                       ds.paragraphAlignment, viewportWidth, viewportHeight, ds.hyphenationEnabled,
                                       ds.firstLineIndent, SETTINGS.embeddedStyle, SETTINGS.imageRendering, verticalMode,
