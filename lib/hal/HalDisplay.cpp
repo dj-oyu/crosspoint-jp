@@ -98,11 +98,11 @@ void HalDisplay::applyDarkHintToDriver() {
 
 uint8_t* HalDisplay::getFrameBuffer() const { return einkDisplay.getFrameBuffer(); }
 
-void HalDisplay::releaseFrameBuffer() { einkDisplay.releaseFrameBuffers(); }
+void HalDisplay::releaseFrameBuffer() { einkDisplay.releaseBuffers(); }
 
 bool HalDisplay::reacquireFrameBuffer() {
   if (einkDisplay.getFrameBuffer()) return true;  // already allocated; don't re-malloc/clear
-  return einkDisplay.reacquireFrameBuffers();
+  return einkDisplay.reallocBuffers();
 }
 
 void HalDisplay::copyGrayscaleBuffers(const uint8_t* lsbBuffer, const uint8_t* msbBuffer) {

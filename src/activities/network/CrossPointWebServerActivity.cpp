@@ -60,9 +60,6 @@ void CrossPointWebServerActivity::onEnter() {
 }
 
 void CrossPointWebServerActivity::onExit() {
-  // Always restore the framebuffer before teardown, even if render() never
-  // got to release it (e.g. exit from a subactivity path).
-  renderer.reacquireFrameBuffer();
   Activity::onExit();
 
   LOG_DBG("WEBACT", "Free heap at onExit start: %d bytes", ESP.getFreeHeap());
@@ -99,6 +96,12 @@ void CrossPointWebServerActivity::onExit() {
   LOG_DBG("WEBACT", "Setting WiFi mode OFF...");
   WiFi.mode(WIFI_OFF);
   delay(30);  // Allow WiFi hardware to power down
+
+  // Restore framebuffer AFTER Wi-Fi/WebServer/mDNS have released their heap,
+  // ensuring the 48 KB contiguous allocation always succeeds.
+  if (!renderer.reacquireFrameBuffer()) {
+    LOG_ERR("WEBACT", "Failed to reacquire framebuffer on exit!");
+  }
 
   LOG_DBG("WEBACT", "Free heap at onExit end: %d bytes", ESP.getFreeHeap());
 }
