@@ -52,23 +52,35 @@ bool doRequest(const char* method, const std::string& url, const std::string* bo
   // HTTP Basic Auth (RFC 7617) header. This is needed to support koreader sync server embedded in Calibre Web Automated
   // (https://github.com/crocodilestick/Calibre-Web-Automated/blob/main/cps/progress_syncing/protocols/kosync.py)
   const std::string credentials = KOREADER_STORE.getUsername() + ":" + KOREADER_STORE.getPassword();
-  esp_http_client_set_header(client, "Authorization", (std::string("Basic ") + base64::encode(credentials.c_str())).c_str());
+  const String encodedCreds = base64::encode(credentials.c_str());
+  const std::string authHeader = std::string("Basic ") + encodedCreds.c_str();
+  esp_http_client_set_header(client, "Authorization", authHeader.c_str());
 
+  const int writeLen = body ? static_cast<int>(body->size()) : 0;
   if (body) {
     esp_http_client_set_header(client, "Content-Type", "application/json");
-    esp_http_client_set_post_field(client, body->c_str(), body->size());
   }
 
-  if (esp_http_client_open(client, 0) != ESP_OK) {
+  if (esp_http_client_open(client, writeLen) != ESP_OK) {
     LOG_ERR("KOSync", "esp_http_client open failed");
     result.code = -1;
     esp_http_client_cleanup(client);
     return true;
   }
+  if (body && writeLen > 0) {
+    const int written = esp_http_client_write(client, body->data(), writeLen);
+    if (written != writeLen) {
+      LOG_ERR("KOSync", "esp_http_client write failed (%d/%d)", written, writeLen);
+      result.code = -1;
+      esp_http_client_close(client);
+      esp_http_client_cleanup(client);
+      return true;
+    }
+  }
   esp_http_client_fetch_headers(client);
   result.code = esp_http_client_get_status_code(client);
 
-  char buf[1024];
+  char buf[512];
   while (true) {
     const int read = esp_http_client_read(client, buf, sizeof(buf));
     if (read <= 0) break;  // 0 = end of body, <0 = read error

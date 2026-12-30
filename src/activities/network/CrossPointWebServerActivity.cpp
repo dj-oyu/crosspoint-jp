@@ -387,8 +387,9 @@ void CrossPointWebServerActivity::render(RenderLock&&) {
                         text);
     }
     renderer.displayBuffer();
-    if (state == WebServerActivityState::SERVER_RUNNING && globalScratchArena().isInitialized() &&
-        globalScratchArena().used() == 0 && !renderer.isFrameBufferBorrowed()) {
+    if (state == WebServerActivityState::SERVER_RUNNING &&
+        (!globalScratchArena().isInitialized() || globalScratchArena().used() == 0) &&
+        !renderer.isFrameBufferBorrowed()) {
       // Hand the 50 KB ScratchArena back to the heap for Wi-Fi/HTTP/TLS, then
       // re-attach the arena to the pinned frameBuffer0 (48 KB) so
       // handleGetSettings() etc. keep working with zero fragmentation risk.
