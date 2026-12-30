@@ -48,6 +48,7 @@ class GfxRenderer {
   Orientation orientation;
   bool fadingFix;
   mutable uint8_t* frameBuffer = nullptr;
+  mutable bool frameBufferBorrowed = false;
   uint16_t panelWidth = HalDisplay::DISPLAY_WIDTH;
   uint16_t panelHeight = HalDisplay::DISPLAY_HEIGHT;
   uint16_t panelWidthBytes = HalDisplay::DISPLAY_WIDTH_BYTES;
@@ -201,6 +202,15 @@ class GfxRenderer {
   void releaseFrameBuffer() const;
   bool reacquireFrameBuffer() const;
   bool hasFrameBuffer() const { return frameBuffer != nullptr; }
+
+  // Lifetime-based raw-pointer borrow: hand the pinned framebuffer to a
+  // non-owning consumer (e.g. globalScratchArena().attach()) without freeing
+  // it back to TLSF. Returns nullptr if there is no framebuffer or it is
+  // already borrowed. Writes frameBufferSize to *outSize when non-null.
+  // Pair with returnFrameBuffer(); the next clearScreen() repaints it white.
+  uint8_t* borrowFrameBuffer(size_t* outSize) const;
+  void returnFrameBuffer() const { frameBufferBorrowed = false; }
+  bool isFrameBufferBorrowed() const { return frameBufferBorrowed; }
 
   // RAII scope: releases the framebuffer on construction and reacquires it
   // on destruction. Only valid for headless phases with no drawing/display.
