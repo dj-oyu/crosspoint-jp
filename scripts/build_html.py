@@ -354,5 +354,5 @@ def main():
                 print(f"  Compressed: {len(compressed)} bytes ({100*len(compressed)/len(content):.1f}%)")
 
 
-if __name__ == "__main__":
+if __name__ == "__main__" or "SCons" in __name__ or "Import" in globals():
     main()

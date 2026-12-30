@@ -269,8 +269,15 @@ bool isLanguageSettingKey(const char* key) { return key != nullptr && strcmp(key
 // - HomePageHtml (from html/HomePage.html)
 // - FilesPageHeaderHtml (from html/FilesPageHeader.html)
 // - FilesPageFooterHtml (from html/FilesPageFooter.html)
-template <typename T, void (T::*M)()> static void bind(void* ctx) {
+template <typename T, void (T::*M)()>
+static void bindRoute(void* ctx) {
   auto* self = static_cast<T*>(ctx);
+  (self->*M)();
+}
+
+template <typename T, void (T::*M)() const>
+static void bindRoute(void* ctx) {
+  auto* self = static_cast<const T*>(ctx);
   (self->*M)();
 }
 
@@ -326,39 +333,39 @@ void CrossPointWebServer::begin() {
     EspHttpServer::HandlerFn uploadHandler = nullptr;
   };
   static constexpr RouteEntry kRoutes[] = {
-      {"/", HTTP_GET, &bind<CrossPointWebServer, &CrossPointWebServer::handleRoot>},
-      {"/files", HTTP_GET, &bind<CrossPointWebServer, &CrossPointWebServer::handleFileList>},
-      {"/js/jszip.min.js", HTTP_GET, &bind<CrossPointWebServer, &CrossPointWebServer::handleJszip>},
-      {"/js/aozora-epub.js", HTTP_GET, &bind<CrossPointWebServer, &CrossPointWebServer::handleAozoraEpubJs>},
-      {"/api/status", HTTP_GET, &bind<CrossPointWebServer, &CrossPointWebServer::handleStatus>},
-      {"/api/files", HTTP_GET, &bind<CrossPointWebServer, &CrossPointWebServer::handleFileListData>},
-      {"/download", HTTP_GET, &bind<CrossPointWebServer, &CrossPointWebServer::handleDownload>},
+      {"/", HTTP_GET, &bindRoute<CrossPointWebServer, &CrossPointWebServer::handleRoot>},
+      {"/files", HTTP_GET, &bindRoute<CrossPointWebServer, &CrossPointWebServer::handleFileList>},
+      {"/js/jszip.min.js", HTTP_GET, &bindRoute<CrossPointWebServer, &CrossPointWebServer::handleJszip>},
+      {"/js/aozora-epub.js", HTTP_GET, &bindRoute<CrossPointWebServer, &CrossPointWebServer::handleAozoraEpubJs>},
+      {"/api/status", HTTP_GET, &bindRoute<CrossPointWebServer, &CrossPointWebServer::handleStatus>},
+      {"/api/files", HTTP_GET, &bindRoute<CrossPointWebServer, &CrossPointWebServer::handleFileListData>},
+      {"/download", HTTP_GET, &bindRoute<CrossPointWebServer, &CrossPointWebServer::handleDownload>},
       {"/upload", HTTP_POST, &CrossPointWebServer::uploadPostTrampoline,
        &CrossPointWebServer::uploadTrampoline},
-      {"/mkdir", HTTP_POST, &bind<CrossPointWebServer, &CrossPointWebServer::handleCreateFolder>},
-      {"/rename", HTTP_POST, &bind<CrossPointWebServer, &CrossPointWebServer::handleRename>},
-      {"/move", HTTP_POST, &bind<CrossPointWebServer, &CrossPointWebServer::handleMove>},
-      {"/delete", HTTP_POST, &bind<CrossPointWebServer, &CrossPointWebServer::handleDelete>},
-      {"/settings", HTTP_GET, &bind<CrossPointWebServer, &CrossPointWebServer::handleSettingsPage>},
-      {"/api/settings", HTTP_GET, &bind<CrossPointWebServer, &CrossPointWebServer::handleGetSettings>},
-      {"/api/settings", HTTP_POST, &bind<CrossPointWebServer, &CrossPointWebServer::handlePostSettings>},
-      {"/fonts", HTTP_GET, &bind<CrossPointWebServer, &CrossPointWebServer::handleFontsPage>},
-      {"/api/fonts", HTTP_GET, &bind<CrossPointWebServer, &CrossPointWebServer::handleFontList>},
-      {"/api/fonts/uploaded", HTTP_GET, &bind<CrossPointWebServer, &CrossPointWebServer::handleFontUploaded>},
-      {"/api/fonts/delete", HTTP_POST, &bind<CrossPointWebServer, &CrossPointWebServer::handleFontDelete>},
-      {"/sleep", HTTP_GET, &bind<CrossPointWebServer, &CrossPointWebServer::handleSleepPage>},
-      {"/api/sleep/images", HTTP_GET, &bind<CrossPointWebServer, &CrossPointWebServer::handleSleepImageList>},
-      {"/api/sleep/thumbnail", HTTP_GET, &bind<CrossPointWebServer, &CrossPointWebServer::handleSleepThumbnail>},
-      {"/api/sleep/delete", HTTP_POST, &bind<CrossPointWebServer, &CrossPointWebServer::handleSleepDelete>},
-      {"/api/wifi/scan", HTTP_GET, &bind<CrossPointWebServer, &CrossPointWebServer::handleWifiScan>},
-      {"/api/wifi/save", HTTP_POST, &bind<CrossPointWebServer, &CrossPointWebServer::handleWifiSave>},
-      {"/api/wifi/list", HTTP_GET, &bind<CrossPointWebServer, &CrossPointWebServer::handleWifiList>},
-      {"/api/wifi/delete", HTTP_POST, &bind<CrossPointWebServer, &CrossPointWebServer::handleWifiDelete>},
+      {"/mkdir", HTTP_POST, &bindRoute<CrossPointWebServer, &CrossPointWebServer::handleCreateFolder>},
+      {"/rename", HTTP_POST, &bindRoute<CrossPointWebServer, &CrossPointWebServer::handleRename>},
+      {"/move", HTTP_POST, &bindRoute<CrossPointWebServer, &CrossPointWebServer::handleMove>},
+      {"/delete", HTTP_POST, &bindRoute<CrossPointWebServer, &CrossPointWebServer::handleDelete>},
+      {"/settings", HTTP_GET, &bindRoute<CrossPointWebServer, &CrossPointWebServer::handleSettingsPage>},
+      {"/api/settings", HTTP_GET, &bindRoute<CrossPointWebServer, &CrossPointWebServer::handleGetSettings>},
+      {"/api/settings", HTTP_POST, &bindRoute<CrossPointWebServer, &CrossPointWebServer::handlePostSettings>},
+      {"/fonts", HTTP_GET, &bindRoute<CrossPointWebServer, &CrossPointWebServer::handleFontsPage>},
+      {"/api/fonts", HTTP_GET, &bindRoute<CrossPointWebServer, &CrossPointWebServer::handleFontList>},
+      {"/api/fonts/uploaded", HTTP_GET, &bindRoute<CrossPointWebServer, &CrossPointWebServer::handleFontUploaded>},
+      {"/api/fonts/delete", HTTP_POST, &bindRoute<CrossPointWebServer, &CrossPointWebServer::handleFontDelete>},
+      {"/sleep", HTTP_GET, &bindRoute<CrossPointWebServer, &CrossPointWebServer::handleSleepPage>},
+      {"/api/sleep/images", HTTP_GET, &bindRoute<CrossPointWebServer, &CrossPointWebServer::handleSleepImageList>},
+      {"/api/sleep/thumbnail", HTTP_GET, &bindRoute<CrossPointWebServer, &CrossPointWebServer::handleSleepThumbnail>},
+      {"/api/sleep/delete", HTTP_POST, &bindRoute<CrossPointWebServer, &CrossPointWebServer::handleSleepDelete>},
+      {"/api/wifi/scan", HTTP_GET, &bindRoute<CrossPointWebServer, &CrossPointWebServer::handleWifiScan>},
+      {"/api/wifi/save", HTTP_POST, &bindRoute<CrossPointWebServer, &CrossPointWebServer::handleWifiSave>},
+      {"/api/wifi/list", HTTP_GET, &bindRoute<CrossPointWebServer, &CrossPointWebServer::handleWifiList>},
+      {"/api/wifi/delete", HTTP_POST, &bindRoute<CrossPointWebServer, &CrossPointWebServer::handleWifiDelete>},
   };
   for (const auto& route : kRoutes) {
     server->on(route.uri, route.method, route.handler, this, route.uploadHandler);
   }
-  server->onNotFound(&bind<CrossPointWebServer, &CrossPointWebServer::handleNotFound>, this);
+  server->onNotFound(&bindRoute<CrossPointWebServer, &CrossPointWebServer::handleNotFound>, this);
   LOG_DBG("WEB", "[MEM] Free heap after route setup: %d bytes", ESP.getFreeHeap());
 
   // Collect WebDAV headers and register handler
