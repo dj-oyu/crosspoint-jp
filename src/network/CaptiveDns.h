@@ -87,6 +87,8 @@ inline size_t buildCaptiveDnsResponse(const uint8_t* req, size_t reqLen, uint8_t
 }
 
 #if !defined(HOST_TEST)
+#include <arpa/inet.h>
+#include <fcntl.h>
 #include <sys/socket.h>
 #include <unistd.h>
 

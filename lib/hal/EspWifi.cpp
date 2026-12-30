@@ -1,57 +1,71 @@
 #include "EspWifi.h"
 
+#include <cstdio>
 #include <cstring>
-#include <string>
-
-namespace {
-
-void onWifiEvent(void* /*arg*/, esp_event_base_t event_base, int32_t event_id, void* event_data) {
-  if (event_base == WIFI_EVENT) {
-    switch (event_id) {
-      case WIFI_EVENT_STA_CONNECTED:
-        EspWifi.statusRefForEvent() = WL_CONNECTED;
-        break;
-      case WIFI_EVENT_STA_DISCONNECTED: {
-        auto* data = static_cast<wifi_event_sta_disconnected_t*>(event_data);
-        EspWifi.statusRefForEvent() =
-            (data != nullptr && data->reason >= WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT && data->reason < WIFI_REASON_BEACON_TIMEOUT)
-                ? WL_CONNECT_FAILED
-                : WL_DISCONNECTED;
-        break;
-      }
-      case WIFI_EVENT_SCAN_DONE:
-        EspWifi.statusRefForEvent() = WL_SCAN_COMPLETED;
-        break;
-      default:
-        break;
-    }
-  }
-}
-
-void onIpEvent(void* /*arg*/, esp_event_base_t event_base, int32_t event_id, void* /*event_data*/) {
-  if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
-    EspWifi.statusRefForEvent() = WL_CONNECTED;
-  }
-}
-
-}  // namespace
 
 EspWifiClass EspWifi;
+
+void EspWifiClass::onWifiEvent(void* arg, esp_event_base_t event_base, int32_t event_id, void* event_data) {
+  auto* self = static_cast<EspWifiClass*>(arg);
+  if (!self || event_base != WIFI_EVENT) return;
+
+  switch (event_id) {
+    case WIFI_EVENT_STA_DISCONNECTED: {
+      auto* data = static_cast<wifi_event_sta_disconnected_t*>(event_data);
+      if (data && data->reason == WIFI_REASON_NO_AP_FOUND) {
+        self->_status = WL_NO_SSID_AVAIL;
+      } else if (data && (data->reason == WIFI_REASON_AUTH_FAIL || data->reason == WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT ||
+                          data->reason == WIFI_REASON_HANDSHAKE_TIMEOUT)) {
+        self->_status = WL_CONNECT_FAILED;
+      } else {
+        self->_status = WL_DISCONNECTED;
+      }
+      break;
+    }
+    case WIFI_EVENT_SCAN_DONE:
+      self->cacheScanResults();
+      break;
+    default:
+      break;
+  }
+}
+
+void EspWifiClass::onIpEvent(void* arg, esp_event_base_t event_base, int32_t event_id, void* /*event_data*/) {
+  auto* self = static_cast<EspWifiClass*>(arg);
+  if (!self || event_base != IP_EVENT) return;
+  if (event_id == IP_EVENT_STA_GOT_IP) {
+    self->_status = WL_CONNECTED;
+  } else if (event_id == IP_EVENT_STA_LOST_IP) {
+    self->_status = WL_CONNECTION_LOST;
+  }
+}
 
 bool EspWifiClass::ensureInitialized() {
   if (_initialized) {
     return true;
   }
-  if (!_eventLoopCreated) {
-    if (esp_event_loop_create_default() != ESP_OK) {
-      return false;
-    }
-    _eventLoopCreated = true;
+  esp_err_t nvsErr = nvs_flash_init();
+  if (nvsErr == ESP_ERR_NVS_NO_FREE_PAGES || nvsErr == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+    nvs_flash_erase();
+    nvsErr = nvs_flash_init();
   }
-  if (esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &onWifiEvent, nullptr, nullptr) != ESP_OK) {
+  if (nvsErr != ESP_OK && nvsErr != ESP_ERR_INVALID_STATE) {
     return false;
   }
-  if (esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &onIpEvent, nullptr, nullptr) != ESP_OK) {
+  const esp_err_t netifErr = esp_netif_init();
+  if (netifErr != ESP_OK && netifErr != ESP_ERR_INVALID_STATE) {
+    return false;
+  }
+  const esp_err_t loopErr = esp_event_loop_create_default();
+  if (loopErr != ESP_OK && loopErr != ESP_ERR_INVALID_STATE) {
+    return false;
+  }
+  if (esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &EspWifiClass::onWifiEvent, this, nullptr) !=
+      ESP_OK) {
+    return false;
+  }
+  if (esp_event_handler_instance_register(IP_EVENT, ESP_EVENT_ANY_ID, &EspWifiClass::onIpEvent, this, nullptr) !=
+      ESP_OK) {
     return false;
   }
   _initialized = true;
@@ -59,57 +73,82 @@ bool EspWifiClass::ensureInitialized() {
 }
 
 bool EspWifiClass::ensureNetif(wifi_mode_t m) {
-  if ((m & WIFI_MODE_STA) != 0 && !_staNetifCreated) {
+  if ((m == WIFI_MODE_STA || m == WIFI_MODE_APSTA) && _staNetif == nullptr) {
     _staNetif = esp_netif_create_default_wifi_sta();
     if (_staNetif == nullptr) {
       return false;
     }
-    _staNetifCreated = true;
     if (!_hostname.isEmpty()) {
       esp_netif_set_hostname(_staNetif, _hostname.c_str());
     }
   }
-  if ((m & WIFI_MODE_AP) != 0 && !_apNetifCreated) {
+  if ((m == WIFI_MODE_AP || m == WIFI_MODE_APSTA) && _apNetif == nullptr) {
     _apNetif = esp_netif_create_default_wifi_ap();
     if (_apNetif == nullptr) {
       return false;
     }
-    _apNetifCreated = true;
   }
   return true;
 }
 
+void EspWifiClass::cacheScanResults() {
+  uint16_t count = 0;
+  if (esp_wifi_scan_get_ap_num(&count) != ESP_OK) {
+    _scanRecords.clear();
+    _scanState = WIFI_SCAN_FAILED;
+    return;
+  }
+  if (count == 0) {
+    _scanRecords.clear();
+    _scanState = 0;
+    return;
+  }
+  _scanRecords.resize(count);
+  if (esp_wifi_scan_get_ap_records(&count, _scanRecords.data()) != ESP_OK) {
+    _scanRecords.clear();
+    _scanState = WIFI_SCAN_FAILED;
+    return;
+  }
+  _scanRecords.resize(count);
+  _scanState = static_cast<int16_t>(count);
+}
+
 bool EspWifiClass::mode(wifi_mode_t m) {
   if (m == WIFI_MODE_NULL) {
-    if (_mode != WIFI_MODE_NULL) {
+    if (_wifiInitialized) {
       esp_wifi_stop();
       esp_wifi_deinit();
-      _mode = WIFI_MODE_NULL;
       _wifiInitialized = false;
-      _initialized = false;
-      _status = WL_IDLE_STATUS;
     }
+    _mode = WIFI_MODE_NULL;
+    _status = WL_DISCONNECTED;
+    _scanRecords.clear();
+    _scanState = WIFI_SCAN_FAILED;
     return true;
   }
   if (!ensureInitialized() || !ensureNetif(m)) {
     return false;
   }
   if (!_wifiInitialized) {
-    if (esp_wifi_init(&g_wifi_init_config_default) != ESP_OK) {
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    if (esp_wifi_init(&cfg) != ESP_OK) {
       return false;
     }
+    esp_wifi_set_storage(_persistent ? WIFI_STORAGE_FLASH : WIFI_STORAGE_RAM);
     _wifiInitialized = true;
   }
   if (esp_wifi_set_mode(m) != ESP_OK) {
     return false;
   }
   _mode = m;
-  // Ensure the driver is running; esp_wifi_start() is a no-op error if already started.
-  esp_wifi_start();
-  return true;
+  const esp_err_t startErr = esp_wifi_start();
+  return startErr == ESP_OK || startErr == ESP_ERR_WIFI_STATE;
 }
 
 wifi_mode_t EspWifiClass::getMode() const {
+  if (!_wifiInitialized) {
+    return WIFI_MODE_NULL;
+  }
   wifi_mode_t m = WIFI_MODE_NULL;
   if (esp_wifi_get_mode(&m) != ESP_OK) {
     return _mode;
@@ -119,6 +158,9 @@ wifi_mode_t EspWifiClass::getMode() const {
 
 bool EspWifiClass::persistent(bool p) {
   _persistent = p;
+  if (!_wifiInitialized) {
+    return true;
+  }
   return esp_wifi_set_storage(p ? WIFI_STORAGE_FLASH : WIFI_STORAGE_RAM) == ESP_OK;
 }
 
@@ -135,15 +177,18 @@ bool EspWifiClass::setHostname(const char* name) {
 
 String EspWifiClass::getHostname() const {
   if (_staNetif != nullptr) {
-    char buf[32] = {};
-    if (esp_netif_get_hostname(_staNetif, buf, sizeof(buf)) == ESP_OK) {
-      return String(buf);
+    const char* name = nullptr;
+    if (esp_netif_get_hostname(_staNetif, &name) == ESP_OK && name != nullptr) {
+      return String(name);
     }
   }
   return _hostname;
 }
 
 bool EspWifiClass::setSleep(bool enable) {
+  if (!_wifiInitialized) {
+    return false;
+  }
   return esp_wifi_set_ps(enable ? WIFI_PS_MIN_MODEM : WIFI_PS_NONE) == ESP_OK;
 }
 
@@ -151,28 +196,37 @@ void EspWifiClass::begin(const char* ssid, const char* passphrase) {
   if (ssid == nullptr) {
     return;
   }
-  if ((_mode & WIFI_MODE_STA) == 0) {
-    mode(WIFI_MODE_STA);
+  if (_mode != WIFI_MODE_STA && _mode != WIFI_MODE_APSTA) {
+    if (!mode(WIFI_MODE_STA)) {
+      _status = WL_CONNECT_FAILED;
+      return;
+    }
   }
   wifi_config_t wifi_config{};
   std::strncpy(reinterpret_cast<char*>(wifi_config.sta.ssid), ssid, sizeof(wifi_config.sta.ssid) - 1);
-  if (passphrase != nullptr) {
+  if (passphrase != nullptr && passphrase[0] != '\0') {
     std::strncpy(reinterpret_cast<char*>(wifi_config.sta.password), passphrase,
                   sizeof(wifi_config.sta.password) - 1);
+    wifi_config.sta.threshold.authmode = WIFI_AUTH_WEP;
+  } else {
+    wifi_config.sta.threshold.authmode = WIFI_AUTH_OPEN;
   }
-  wifi_config.sta.threshold.authmode = passphrase != nullptr ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
   _ssid = ssid;
   _status = WL_IDLE_STATUS;
   if (esp_wifi_set_config(WIFI_IF_STA, &wifi_config) == ESP_OK) {
     esp_wifi_connect();
+  } else {
+    _status = WL_CONNECT_FAILED;
   }
 }
 
 bool EspWifiClass::disconnect(bool wifioff, bool eraseap) {
-  if (eraseap) {
-    esp_wifi_restore();
+  if (_wifiInitialized) {
+    if (eraseap) {
+      esp_wifi_restore();
+    }
+    esp_wifi_disconnect();
   }
-  esp_wifi_disconnect();
   _status = WL_DISCONNECTED;
   if (wifioff) {
     return mode(WIFI_MODE_NULL);
@@ -195,76 +249,44 @@ IPAddress EspWifiClass::localIP() const {
 }
 
 String EspWifiClass::SSID() const {
-  wifi_ap_record_t ap_info{};
-  if (esp_wifi_sta_get_ap_info(&ap_info) == ESP_OK) {
-    return String(reinterpret_cast<const char*>(ap_info.ssid));
+  if (_wifiInitialized) {
+    wifi_ap_record_t ap_info{};
+    if (esp_wifi_sta_get_ap_info(&ap_info) == ESP_OK) {
+      return String(reinterpret_cast<const char*>(ap_info.ssid));
+    }
   }
   return _ssid;
 }
 
 String EspWifiClass::SSID(uint8_t i) const {
-  wifi_ap_record_t* records = nullptr;
-  uint16_t count = 0;
-  if (esp_wifi_scan_get_ap_num(&count) != ESP_OK || i >= count) {
+  if (i >= _scanRecords.size()) {
     return String();
   }
-  records = new wifi_ap_record_t[count];
-  if (records == nullptr) {
-    return String();
-  }
-  const esp_err_t err = esp_wifi_scan_get_ap_records(&count, records);
-  String result;
-  if (err == ESP_OK && i < count) {
-    result = String(reinterpret_cast<const char*>(records[i].ssid));
-  }
-  delete[] records;
-  return result;
+  return String(reinterpret_cast<const char*>(_scanRecords[i].ssid));
 }
 
 int32_t EspWifiClass::RSSI() const {
-  wifi_ap_record_t ap_info{};
-  if (esp_wifi_sta_get_ap_info(&ap_info) == ESP_OK) {
-    return ap_info.rssi;
+  if (_wifiInitialized) {
+    wifi_ap_record_t ap_info{};
+    if (esp_wifi_sta_get_ap_info(&ap_info) == ESP_OK) {
+      return ap_info.rssi;
+    }
   }
   return 0;
 }
 
 int32_t EspWifiClass::RSSI(uint8_t i) const {
-  wifi_ap_record_t* records = nullptr;
-  uint16_t count = 0;
-  if (esp_wifi_scan_get_ap_num(&count) != ESP_OK || i >= count) {
+  if (i >= _scanRecords.size()) {
     return 0;
   }
-  records = new wifi_ap_record_t[count];
-  if (records == nullptr) {
-    return 0;
-  }
-  const esp_err_t err = esp_wifi_scan_get_ap_records(&count, records);
-  int32_t result = 0;
-  if (err == ESP_OK && i < count) {
-    result = records[i].rssi;
-  }
-  delete[] records;
-  return result;
+  return _scanRecords[i].rssi;
 }
 
 wifi_auth_mode_t EspWifiClass::encryptionType(uint8_t i) const {
-  wifi_ap_record_t* records = nullptr;
-  uint16_t count = 0;
-  if (esp_wifi_scan_get_ap_num(&count) != ESP_OK || i >= count) {
+  if (i >= _scanRecords.size()) {
     return WIFI_AUTH_OPEN;
   }
-  records = new wifi_ap_record_t[count];
-  if (records == nullptr) {
-    return WIFI_AUTH_OPEN;
-  }
-  const esp_err_t err = esp_wifi_scan_get_ap_records(&count, records);
-  wifi_auth_mode_t result = WIFI_AUTH_OPEN;
-  if (err == ESP_OK && i < count) {
-    result = records[i].authmode;
-  }
-  delete[] records;
-  return result;
+  return _scanRecords[i].authmode;
 }
 
 String EspWifiClass::macAddress() const {
@@ -284,44 +306,41 @@ void EspWifiClass::macAddress(uint8_t* mac) const {
 }
 
 int16_t EspWifiClass::scanNetworks(bool async, bool show_hidden) {
+  if (_mode != WIFI_MODE_STA && _mode != WIFI_MODE_APSTA) {
+    if (!mode(_mode == WIFI_MODE_AP ? WIFI_MODE_APSTA : WIFI_MODE_STA)) {
+      _scanState = WIFI_SCAN_FAILED;
+      return WIFI_SCAN_FAILED;
+    }
+  }
+  _scanRecords.clear();
+  _scanState = WIFI_SCAN_RUNNING;
+
   wifi_scan_config_t config{};
-  config.ssid = nullptr;
-  config.bssid = nullptr;
-  config.channel = 0;
   config.show_hidden = show_hidden;
-  config.scan_type = async ? WIFI_SCAN_TYPE_ACTIVE : WIFI_SCAN_TYPE_ACTIVE;
-  const esp_err_t err = esp_wifi_scan(&config, async);
+  config.scan_type = WIFI_SCAN_TYPE_ACTIVE;
+
+  const esp_err_t err = esp_wifi_scan_start(&config, !async);
   if (err != ESP_OK) {
+    _scanState = WIFI_SCAN_FAILED;
     return WIFI_SCAN_FAILED;
   }
   if (async) {
     return WIFI_SCAN_RUNNING;
   }
-  uint16_t count = 0;
-  if (esp_wifi_scan_get_ap_num(&count) != ESP_OK) {
-    return WIFI_SCAN_FAILED;
-  }
-  return static_cast<int16_t>(count);
+  cacheScanResults();
+  return _scanState;
 }
 
 int16_t EspWifiClass::scanComplete() const {
-  // ESP-IDF has no blocking "scan complete" poll; scan results are available
-  // once esp_wifi_scan() has returned (sync) or once the SCAN_DONE event
-  // fired (async). _status tracks that via the event handler.
-  if (_status == WL_SCAN_COMPLETED) {
-    uint16_t count = 0;
-    if (esp_wifi_scan_get_ap_num(&count) == ESP_OK) {
-      return static_cast<int16_t>(count);
-    }
-  }
-  // Heuristic fallback: if a scan was requested, results are not yet ready
-  // until SCAN_DONE sets _status. Callers poll until != WIFI_SCAN_RUNNING.
-  return WIFI_SCAN_RUNNING;
+  return _scanState;
 }
 
 void EspWifiClass::scanDelete() {
-  esp_wifi_clear_ap_list();
-  _status = WL_IDLE_STATUS;
+  _scanRecords.clear();
+  _scanState = WIFI_SCAN_FAILED;
+  if (_wifiInitialized) {
+    esp_wifi_clear_ap_list();
+  }
 }
 
 bool EspWifiClass::softAP(const char* ssid, const char* passphrase) {
@@ -333,7 +352,7 @@ bool EspWifiClass::softAP(const char* ssid, const char* passphrase, uint8_t chan
   if (ssid == nullptr) {
     return false;
   }
-  if ((_mode & WIFI_MODE_AP) == 0) {
+  if (_mode != WIFI_MODE_AP && _mode != WIFI_MODE_APSTA) {
     if (!mode(WIFI_MODE_AP)) {
       return false;
     }
@@ -348,15 +367,18 @@ bool EspWifiClass::softAP(const char* ssid, const char* passphrase, uint8_t chan
     wifi_config.ap.authmode = WIFI_AUTH_OPEN;
   }
   wifi_config.ap.channel = channel;
+  wifi_config.ap.ssid_hidden = hidden ? 1 : 0;
   wifi_config.ap.max_connection = max_connection;
-  wifi_config.ap.ssid_len = std::strlen(ssid);
+  wifi_config.ap.ssid_len = static_cast<uint8_t>(std::strlen(ssid));
   return esp_wifi_set_config(WIFI_IF_AP, &wifi_config) == ESP_OK;
 }
 
 bool EspWifiClass::softAPdisconnect(bool wifioff) {
-  esp_wifi_disconnect();
   if (wifioff) {
     return mode(WIFI_MODE_NULL);
+  }
+  if (_mode == WIFI_MODE_APSTA) {
+    return mode(WIFI_MODE_STA);
   }
   return true;
 }
@@ -372,9 +394,12 @@ IPAddress EspWifiClass::softAPIP() const {
 }
 
 uint8_t EspWifiClass::softAPgetStationNum() const {
-  uint16_t count = 0;
-  if (esp_wifi_ap_get_sta_num(&count) == ESP_OK) {
-    return static_cast<uint8_t>(count);
+  if (!_wifiInitialized) {
+    return 0;
+  }
+  wifi_sta_list_t staList{};
+  if (esp_wifi_ap_get_sta_list(&staList) == ESP_OK) {
+    return static_cast<uint8_t>(staList.num);
   }
   return 0;
 }

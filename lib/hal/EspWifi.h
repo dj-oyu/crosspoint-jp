@@ -9,6 +9,7 @@
 #include <nvs_flash.h>
 
 #include <cstdint>
+#include <vector>
 
 #ifndef WL_IDLE_STATUS
 enum wl_status_t {
@@ -61,22 +62,23 @@ class EspWifiClass {
   uint8_t softAPgetStationNum() const;
 
  private:
-  wl_status_t& statusRefForEvent() { return _status; }
+  static void onWifiEvent(void* arg, esp_event_base_t event_base, int32_t event_id, void* event_data);
+  static void onIpEvent(void* arg, esp_event_base_t event_base, int32_t event_id, void* event_data);
   bool ensureInitialized();
   bool ensureNetif(wifi_mode_t m);
+  void cacheScanResults();
 
-  mutable bool _initialized = false;
-  mutable bool _wifiInitialized = false;
-  mutable bool _eventLoopCreated = false;
-  mutable bool _staNetifCreated = false;
-  mutable bool _apNetifCreated = false;
-  mutable esp_netif_t* _staNetif = nullptr;
-  mutable esp_netif_t* _apNetif = nullptr;
-  mutable wifi_mode_t _mode = WIFI_MODE_NULL;
-  mutable wl_status_t _status = WL_IDLE_STATUS;
-  mutable String _hostname;
-  mutable String _ssid;
-  mutable bool _persistent = true;
+  bool _initialized = false;
+  bool _wifiInitialized = false;
+  esp_netif_t* _staNetif = nullptr;
+  esp_netif_t* _apNetif = nullptr;
+  wifi_mode_t _mode = WIFI_MODE_NULL;
+  volatile wl_status_t _status = WL_DISCONNECTED;
+  volatile int16_t _scanState = WIFI_SCAN_FAILED;
+  std::vector<wifi_ap_record_t> _scanRecords;
+  String _hostname;
+  String _ssid;
+  bool _persistent = true;
 };
 
 extern EspWifiClass EspWifi;
