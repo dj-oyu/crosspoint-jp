@@ -1,9 +1,9 @@
 #pragma once
 
 #include <HalStorage.h>
-#include <NetworkUdp.h>
-#include <WebServer.h>
-#include <WebSocketsServer.h>
+#include "EspHttpServer.h"
+#include <esp_http_server.h>
+#include <freertos/semphr.h>
 
 #include <memory>
 #include <string>
@@ -65,18 +65,16 @@ class CrossPointWebServer {
   uint16_t getPort() const { return port; }
 
  private:
-  std::unique_ptr<WebServer> server = nullptr;
-  std::unique_ptr<WebSocketsServer> wsServer = nullptr;
+  std::unique_ptr<EspHttpServer> server = nullptr;
   bool running = false;
   bool apMode = false;  // true when running in AP mode, false for STA mode
   uint16_t port = 80;
-  uint16_t wsPort = 81;  // WebSocket port
-  NetworkUDP udp;
-  bool udpActive = false;
+  int udpSock = -1;
 
   // WebSocket upload state
-  void onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length);
-  static void wsEventCallback(uint8_t num, WStype_t type, uint8_t* payload, size_t length);
+  static esp_err_t wsHandlerCallback(httpd_req_t* req);
+  static void wsCloseCallback(httpd_handle_t hd, int sockfd);
+  static void sendWsText(httpd_req_t* req, const char* msg);
   void abortWsUpload(const char* tag);
 
   // File scanning
@@ -95,6 +93,8 @@ class CrossPointWebServer {
   void handleDownload() const;
   void handleUpload(UploadState& state) const;
   void handleUploadPost(UploadState& state) const;
+  static void uploadTrampoline(void* ctx);
+  static void uploadPostTrampoline(void* ctx);
   void handleCreateFolder() const;
   void handleRename() const;
   void handleMove() const;
