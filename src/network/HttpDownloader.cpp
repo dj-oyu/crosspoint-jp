@@ -1,6 +1,7 @@
 #include "HttpDownloader.h"
 
 #include <Arduino.h>
+#include <HalSys.h>
 #include <Logging.h>
 #include <Memory.h>
 #include <base64.h>
@@ -33,8 +34,8 @@ namespace {
 void heapFailHook(size_t size, uint32_t /*caps*/, const char* /*fn*/) {
   if (HttpDownloader::lastFailSize != 0) return;  // keep the first failure of the request
   HttpDownloader::lastFailSize = static_cast<int>(size);
-  HttpDownloader::lastFailFreeKb = static_cast<int>(ESP.getFreeHeap() / 1024);
-  HttpDownloader::lastFailBlk = static_cast<int>(ESP.getMaxAllocHeap());
+  HttpDownloader::lastFailFreeKb = static_cast<int>(halFreeHeap() / 1024);
+  HttpDownloader::lastFailBlk = static_cast<int>(halMaxAllocHeap());
 }
 
 void ensureDiagnostics() {
@@ -64,8 +65,8 @@ HttpDownloader::DownloadError runGet(const std::string& initialUrl, const std::s
                                      const std::string& password, Sink& sink,
                                      HttpDownloader::BufferProfile /*buffers*/) {
   ensureDiagnostics();
-  HttpDownloader::lastPreHeapKb = static_cast<int>(ESP.getFreeHeap() / 1024);
-  HttpDownloader::lastPreBlkKb = static_cast<int>(ESP.getMaxAllocHeap() / 1024);
+  HttpDownloader::lastPreHeapKb = static_cast<int>(halFreeHeap() / 1024);
+  HttpDownloader::lastPreBlkKb = static_cast<int>(halMaxAllocHeap() / 1024);
   HttpDownloader::lastFailSize = 0;
   HttpDownloader::lastFailFreeKb = 0;
   HttpDownloader::lastFailBlk = 0;

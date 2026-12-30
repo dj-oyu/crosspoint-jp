@@ -1,6 +1,7 @@
 #include "SdCardFont.h"
 
 #include <HalStorage.h>
+#include <HalSys.h>
 #include <Logging.h>
 #include <Utf8.h>
 
@@ -405,7 +406,7 @@ int32_t SdCardFont::findGlobalGlyphIndex(const PerStyle& s, uint32_t codepoint) 
 int SdCardFont::prewarm(const char* utf8Text, uint8_t styleMask, bool metadataOnly) {
   if (!loaded_) return -1;
 
-  unsigned long startMs = millis();
+  unsigned long startMs = halMillis();
 
   // Step 1: Extract unique codepoints from UTF-8 text (shared across all styles).
   // Dedup uses O(n^2) linear scan — worst case is MAX_PAGE_GLYPHS (512) unique codepoints
@@ -500,7 +501,7 @@ int SdCardFont::prewarm(const char* utf8Text, uint8_t styleMask, bool metadataOn
     totalMissed += prewarmStyle(si, codepoints.get(), cpCount, metadataOnly);
   }
 
-  stats_.prewarmTotalMs = millis() - startMs;
+  stats_.prewarmTotalMs = halMillis() - startMs;
   return totalMissed;
 }
 
@@ -590,7 +591,7 @@ int SdCardFont::prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint3
     return static_cast<int>(cpCount);
   }
 
-  unsigned long sdStart = millis();
+  unsigned long sdStart = halMillis();
   uint32_t seekCount = 0;
 
   // Read glyph metadata (lastReadIndex tracks sequential reads to skip seeks;
@@ -669,7 +670,7 @@ int SdCardFont::prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint3
     }
   }
 
-  uint32_t sdTime = millis() - sdStart;
+  uint32_t sdTime = halMillis() - sdStart;
   file.close();
   delete[] readOrder;
   delete[] mappings;
@@ -975,7 +976,7 @@ int SdCardFont::buildAdvanceTable(const char* utf8Text, uint8_t styleMask) {
   // 退避テーブルだけがブロックローカル。累積テーブル（advanceTable_）は破棄しない。
   clearAdvanceSpill();
 
-  const unsigned long startMs = millis();
+  const unsigned long startMs = halMillis();
 
   int totalMissed = 0;
   bool failed = false;
@@ -989,7 +990,7 @@ int SdCardFont::buildAdvanceTable(const char* utf8Text, uint8_t styleMask) {
     }
   }
 
-  stats_.prewarmTotalMs = millis() - startMs;
+  stats_.prewarmTotalMs = halMillis() - startMs;
   return failed ? -1 : totalMissed;
 }
 

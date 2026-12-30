@@ -1,6 +1,7 @@
 #include "ChapterHtmlSlimParser.h"
 
 #include <Arduino.h>
+#include <HalSys.h>
 #include <FsHelpers.h>
 #include <GfxRenderer.h>
 #include <HalStorage.h>
@@ -486,7 +487,7 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
               extractSuccess = self->epub->readItemContentsToStream(resolvedPath, cachedImageFile, 4096);
               cachedImageFile.flush();
               cachedImageFile.close();
-              delay(50);  // Give SD card time to sync
+              halDelayMs(50);  // Give SD card time to sync
             }
 
             if (extractSuccess) {
@@ -1364,7 +1365,7 @@ void XMLCALL ChapterHtmlSlimParser::characterData(void* userData, const XML_Char
   // 末尾判定: ヒープ低下時に早期flush。
   // 通常flush（MID_BLOCK_FLUSH_WORDS 到達）はループ内で判定済みなのでここでは不要。
   const size_t wordCount = self->currentTextBlock->size();
-  const bool earlyFlush = wordCount > 100 && ESP.getFreeHeap() < MIN_FREE_HEAP_FOR_PARSING * 2;
+  const bool earlyFlush = wordCount > 100 && halFreeHeap() < MIN_FREE_HEAP_FOR_PARSING * 2;
   if (earlyFlush) {
     LOG_DBG("EHP", "Text block too long, splitting into multiple pages");
     self->flushCurrentBlockMidPage();
@@ -1671,7 +1672,7 @@ bool ChapterHtmlSlimParser::parseAndBuildPages() {
   XML_SetCharacterDataHandler(parser, characterData);
 
   // Compute the time taken to parse and build pages
-  const uint32_t chapterStartTime = millis();
+  const uint32_t chapterStartTime = halMillis();
   do {
     void* const buf = XML_GetBuffer(parser, PARSE_BUFFER_SIZE);
     if (!buf) {
@@ -1716,8 +1717,8 @@ bool ChapterHtmlSlimParser::parseAndBuildPages() {
     }
 
     // Periodic heap check during parsing to prevent abort() from failed allocations
-    if (!done && ESP.getFreeHeap() < MIN_FREE_HEAP_FOR_PARSING) {
-      LOG_ERR("EHP", "Low heap during parsing (%u bytes), stopping gracefully", ESP.getFreeHeap());
+    if (!done && halFreeHeap() < MIN_FREE_HEAP_FOR_PARSING) {
+      LOG_ERR("EHP", "Low heap during parsing (%u bytes), stopping gracefully", static_cast<unsigned>(halFreeHeap()));
       XML_StopParser(parser, XML_FALSE);
       XML_SetElementHandler(parser, nullptr, nullptr);
       XML_SetCharacterDataHandler(parser, nullptr);
@@ -1726,7 +1727,7 @@ bool ChapterHtmlSlimParser::parseAndBuildPages() {
       return false;
     }
   } while (!done);
-  LOG_DBG("EHP", "Time to parse and build pages: %lu ms", millis() - chapterStartTime);
+  LOG_DBG("EHP", "Time to parse and build pages: %u ms", static_cast<unsigned>(halMillis() - chapterStartTime));
 
   XML_StopParser(parser, XML_FALSE);                // Stop any pending processing
   XML_SetElementHandler(parser, nullptr, nullptr);  // Clear callbacks

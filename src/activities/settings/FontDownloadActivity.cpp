@@ -1,6 +1,7 @@
 #include "FontDownloadActivity.h"
 
 #include <ArduinoJson.h>
+#include <HalSys.h>
 #include <FontManager.h>
 #include <GfxRenderer.h>
 #include <HalStorage.h>
@@ -35,9 +36,9 @@ void FontDownloadActivity::onEnter() {
 void FontDownloadActivity::onExit() {
   Activity::onExit();
   EspWifi.disconnect(false);
-  delay(100);
+  halDelayMs(100);
   EspWifi.mode(WIFI_OFF);
-  delay(100);
+  halDelayMs(100);
 
   // Reload font caches that were freed for TLS memory
   FontManager::getInstance().loadSettings();
@@ -80,7 +81,7 @@ bool FontDownloadActivity::fetchAndParseManifest() {
   static constexpr const char* MANIFEST_TMP = "/fonts_manifest.tmp";
 
   errorDetail_.clear();  // don't let a previous failure's diagnostics linger
-  const size_t heapBefore = ESP.getFreeHeap();
+  const size_t heapBefore = halFreeHeap();
   // LARGE buffers: the manifest lives on a GitHub release, which redirects to a
   // signed release-assets.githubusercontent.com URL ~860 bytes long. That request
   // line does not fit the default 512-byte TX buffer, so the reopen after the 302
@@ -89,14 +90,14 @@ bool FontDownloadActivity::fetchAndParseManifest() {
   for (int attempt = 0; attempt < DOWNLOAD_MAX_RETRIES; attempt++) {
     if (attempt > 0) {
       LOG_DBG("FONT", "Manifest retry %d/%d", attempt + 1, DOWNLOAD_MAX_RETRIES);
-      delay(1000);
+      halDelayMs(1000);
     }
     result = HttpDownloader::downloadToFile(FONT_MANIFEST_URL, MANIFEST_TMP, nullptr, nullptr, "", "",
                                             HttpDownloader::BufferProfile::LARGE);
     if (result == HttpDownloader::OK) break;
     LOG_ERR("FONT", "Manifest attempt %d failed: err=%d http=%d tls=%d/%X blk=%d", attempt + 1,
             static_cast<int>(result), HttpDownloader::lastHttpCode, HttpDownloader::lastTlsError,
-            HttpDownloader::lastTlsFlags, static_cast<int>(ESP.getMaxAllocHeap()));
+            HttpDownloader::lastTlsFlags, static_cast<int>(halMaxAllocHeap()));
     Storage.remove(MANIFEST_TMP);
   }
   if (result != HttpDownloader::OK) {
@@ -324,8 +325,8 @@ void FontDownloadActivity::downloadFamily(ManifestFamily& family) {
     for (int attempt = 0; attempt < DOWNLOAD_MAX_RETRIES; attempt++) {
       if (attempt > 0) {
         LOG_DBG("FONT", "Retry %d/%d for %s (heap=%d blk=%d)", attempt + 1, DOWNLOAD_MAX_RETRIES, file.name,
-                static_cast<int>(ESP.getFreeHeap()), static_cast<int>(ESP.getMaxAllocHeap()));
-        delay(1000);
+                static_cast<int>(halFreeHeap()), static_cast<int>(halMaxAllocHeap()));
+        halDelayMs(1000);
       }
       int lastReportedPct = -1;
       // LARGE buffers for the same reason as the manifest fetch: the signed
@@ -344,14 +345,14 @@ void FontDownloadActivity::downloadFamily(ManifestFamily& family) {
       if (result == HttpDownloader::OK) break;
       LOG_ERR("FONT", "Attempt %d failed: %s err=%d http=%d tls=%d/%X heap=%d blk=%d got=%zu", attempt + 1, file.name,
               static_cast<int>(result), HttpDownloader::lastHttpCode, HttpDownloader::lastTlsError,
-              HttpDownloader::lastTlsFlags, static_cast<int>(ESP.getFreeHeap()),
-              static_cast<int>(ESP.getMaxAllocHeap()), fileProgress_);
+              HttpDownloader::lastTlsFlags, static_cast<int>(halFreeHeap()),
+              static_cast<int>(halMaxAllocHeap()), fileProgress_);
     }
 
     if (result != HttpDownloader::OK) {
       LOG_ERR("FONT", "Download failed: %s err=%d http=%d heap=%d blk=%d got=%zu", file.name, static_cast<int>(result),
-              HttpDownloader::lastHttpCode, static_cast<int>(ESP.getFreeHeap()),
-              static_cast<int>(ESP.getMaxAllocHeap()), fileProgress_);
+              HttpDownloader::lastHttpCode, static_cast<int>(halFreeHeap()),
+              static_cast<int>(halMaxAllocHeap()), fileProgress_);
       char buf[160];
       // Same diagnostics as the manifest fetch: err is DownloadError, http is
       // either an HTTP status or a negated esp_err_t, tls is the TLS-layer
@@ -655,8 +656,8 @@ void FontDownloadActivity::render(RenderLock&&) {
   // fastest way to tell a heap regression from a network one.
   if (SETTINGS.debugDisplay) {
     char dbg[48];
-    snprintf(dbg, sizeof(dbg), "heap=%dK blk=%dK", static_cast<int>(ESP.getFreeHeap() / 1024),
-             static_cast<int>(ESP.getMaxAllocHeap() / 1024));
+    snprintf(dbg, sizeof(dbg), "heap=%dK blk=%dK", static_cast<int>(halFreeHeap() / 1024),
+             static_cast<int>(halMaxAllocHeap() / 1024));
     renderer.drawText(UI_10_FONT_ID, area.x + metrics.contentSidePadding, areaBottom - lineHeight, dbg);
   }
 

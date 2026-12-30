@@ -25,7 +25,7 @@
 //
 // LOG_DBG が有効なビルド（default 環境）でのみ実体を持ち、gh_release（LOG_LEVEL=1）や
 // slim（ENABLE_SERIAL_LOG なし）ではプリプロセッサで完全に消える。計測用の
-// micros() 呼び出しやカウンタ変数もリリースビルドには一切残らない。
+// halMicros() 呼び出しやカウンタ変数もリリースビルドには一切残らない。
 
 #if defined(ENABLE_SERIAL_LOG) && defined(LOG_LEVEL) && LOG_LEVEL >= 2
 #define SECTION_BUILD_PERF 1
@@ -34,6 +34,7 @@
 #ifdef SECTION_BUILD_PERF
 
 #include <Arduino.h>
+#include <HalSys.h>
 #include <Logging.h>
 
 #include <cstdint>
@@ -61,8 +62,8 @@ inline SectionBuildPerf gSectionBuildPerf{};
 // 早期 return の多い区間（画像処理など）でも取りこぼさないよう RAII にしている。
 class ScopedPerfTimer {
  public:
-  explicit ScopedPerfTimer(uint32_t& target) : target(target), startUs(micros()) {}
-  ~ScopedPerfTimer() { target += micros() - startUs; }
+  explicit ScopedPerfTimer(uint32_t& target) : target(target), startUs(halMicros()) {}
+  ~ScopedPerfTimer() { target += halMicros() - startUs; }
   ScopedPerfTimer(const ScopedPerfTimer&) = delete;
   ScopedPerfTimer& operator=(const ScopedPerfTimer&) = delete;
 
@@ -89,8 +90,8 @@ void logSectionBuildPerf(int spineIndex, uint32_t pageCount, int fontId, bool ve
 #define SECTION_PERF_SCOPE(field) \
   const ScopedPerfTimer SECTION_PERF_CONCAT(perfTimer, __LINE__)(gSectionBuildPerf.field)
 // 単一の式だけを計測する（const 変数の初期化を挟みたい箇所向け）
-#define SECTION_PERF_BEGIN(name) const uint32_t name = micros()
-#define SECTION_PERF_END(name, field) gSectionBuildPerf.field += micros() - (name)
+#define SECTION_PERF_BEGIN(name) const uint32_t name = halMicros()
+#define SECTION_PERF_END(name, field) gSectionBuildPerf.field += halMicros() - (name)
 #define SECTION_PERF_COUNT(field) (++gSectionBuildPerf.field)
 #define SECTION_PERF_SET(field, value) (gSectionBuildPerf.field = (value))
 #define SECTION_PERF_RESET() gSectionBuildPerf.reset()

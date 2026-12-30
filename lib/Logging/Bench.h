@@ -3,8 +3,8 @@
 // Lightweight serial [BENCH] timing / heap helper.
 //
 // Header-only and Arduino-optional so host tests can include it without any
-// firmware headers: with ARDUINO defined it uses micros() / Serial /
-// ESP.getFreeHeap(); without it, steady_clock / std::printf and a free-heap
+// firmware headers: with ARDUINO defined it uses halMicros() / Serial /
+// halFreeHeap(); without it, steady_clock / std::printf and a free-heap
 // of 0. The sink is injectable for tests.
 //
 // Usage:
@@ -21,16 +21,17 @@
 
 #if defined(ARDUINO)
 #include <Arduino.h>
+#include <HalSys.h>
 #endif
 
 namespace bench {
 
 inline std::function<void(const char*)> sink_{};
 
-// Microseconds since an arbitrary epoch (micros() on Arduino, steady_clock on host).
+// Microseconds since an arbitrary epoch (halMicros() on Arduino, steady_clock on host).
 inline uint32_t nowUs() {
 #if defined(ARDUINO)
-  return static_cast<uint32_t>(micros());
+  return halMicros();
 #else
   static const auto epoch = std::chrono::steady_clock::now();
   const auto delta = std::chrono::steady_clock::now() - epoch;
@@ -41,7 +42,7 @@ inline uint32_t nowUs() {
 // Free heap in bytes (0 on host builds, where there is no heap to report).
 inline size_t freeHeapBytes() {
 #if defined(ARDUINO) && defined(ESP32)
-  return static_cast<size_t>(ESP.getFreeHeap());
+  return halFreeHeap();
 #else
   return 0;
 #endif

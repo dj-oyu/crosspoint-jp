@@ -3,6 +3,7 @@
 #ifdef SECTION_BUILD_PERF
 
 #include <HalStorage.h>
+#include <HalSys.h>
 #include <esp_heap_caps.h>
 
 #include <cstdio>
@@ -26,9 +27,9 @@ void logSectionBuildPerf(const int spineIndex, const uint32_t pageCount, const i
       snprintf(line, sizeof(line),
                "t=%u spine=%d html=%u pages=%u font=%d vert=%d "
                "extract=%u read=%u parse=%u layout=%u adv=%u advn=%u img=%u pgser=%u heap=%u minheap=%u\n",
-               millis(), spineIndex, p.htmlBytes, pageCount, fontId, verticalMode ? 1 : 0, p.extractUs / 1000,
+               halMillis(), spineIndex, p.htmlBytes, pageCount, fontId, verticalMode ? 1 : 0, p.extractUs / 1000,
                p.readUs / 1000, p.parseUs / 1000, p.layoutUs / 1000, p.advanceUs / 1000, p.advanceCalls,
-               p.imageUs / 1000, p.serializeUs / 1000, ESP.getFreeHeap(), esp_get_minimum_free_heap_size());
+               p.imageUs / 1000, p.serializeUs / 1000, static_cast<unsigned>(halFreeHeap()), static_cast<unsigned>(esp_get_minimum_free_heap_size()));
   if (len <= 0) return;
   const size_t writeLen = (static_cast<size_t>(len) < sizeof(line)) ? static_cast<size_t>(len) : sizeof(line) - 1;
 

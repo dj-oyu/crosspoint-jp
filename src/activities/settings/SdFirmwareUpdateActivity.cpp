@@ -1,6 +1,7 @@
 #include "SdFirmwareUpdateActivity.h"
 
 #include <Arduino.h>
+#include <HalSys.h>
 #include <GfxRenderer.h>
 #include <HalStorage.h>
 #include <I18n.h>
@@ -182,8 +183,8 @@ void SdFirmwareUpdateActivity::performUpdate() {
     state = State::SUCCESS;
   }
   requestUpdateAndWait();
-  delay(1500);
-  ESP.restart();
+  halDelayMs(1500);
+  halRestart();
 }
 
 void SdFirmwareUpdateActivity::loop() {

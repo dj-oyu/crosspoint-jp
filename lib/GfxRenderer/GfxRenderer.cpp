@@ -1,6 +1,7 @@
 #include "GfxRenderer.h"
 
 #include <EpdFontFamily.h>
+#include <HalSys.h>
 #include <FontDecompressor.h>
 #include <FontManager.h>
 #include <HalGPIO.h>
@@ -1447,7 +1448,7 @@ bool GfxRenderer::reacquireFrameBuffer() const {
 
 void GfxRenderer::clearScreen(const uint8_t color) const {
   if (!frameBuffer && !reacquireFrameBuffer()) return;  // self-heal a released buffer; bail if still null
-  start_ms = millis();
+  start_ms = halMillis();
   // Dark mode: invert the default white (0xFF) background to black (0x00).
   // Grayscale prep passes clearScreen(0x00) and is not affected.
   display.clearScreen((darkMode && color == 0xFF) ? 0x00 : color);
@@ -1460,7 +1461,7 @@ void GfxRenderer::invertScreen() const {
 }
 
 void GfxRenderer::displayBuffer(const HalDisplay::RefreshMode refreshMode) const {
-  auto elapsed = millis() - start_ms;
+  auto elapsed = halMillis() - start_ms;
   LOG_DBG("GFX", "Time = %lu ms from clearScreen to displayBuffer", elapsed);
   display.displayBuffer(refreshMode, fadingFix);
 }

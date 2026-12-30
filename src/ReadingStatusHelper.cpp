@@ -1,6 +1,7 @@
 #include "ReadingStatusHelper.h"
 
 #include <Arduino.h>
+#include <HalSys.h>
 #include <FsHelpers.h>
 #include <HalStorage.h>
 #include <Logging.h>
@@ -119,7 +120,7 @@ ReadingStatus readStatusFromCacheDir(FsFile& bookDir, bool isEpub) {
 }  // namespace
 
 ReadingStatusIndex::ReadingStatusIndex(const std::string& cacheDir) {
-  const uint32_t startMs = millis();
+  const uint32_t startMs = halMillis();
   uint32_t scannedDirs = 0;
   auto root = Storage.open(cacheDir.c_str());
   if (!root || !root.isDirectory()) {
@@ -180,7 +181,7 @@ ReadingStatusIndex::ReadingStatusIndex(const std::string& cacheDir) {
 
   LOG_DBG("RSH", "Reading status index: %u epub, %u xtc (scanned %u cache dirs in %lums)",
           static_cast<unsigned>(epubEntries.size()), static_cast<unsigned>(xtcEntries.size()),
-          static_cast<unsigned>(scannedDirs), static_cast<unsigned long>(millis() - startMs));
+          static_cast<unsigned>(scannedDirs), static_cast<unsigned long>(halMillis() - startMs));
 }
 
 ReadingStatus ReadingStatusIndex::lookup(const std::string& filepath) const {

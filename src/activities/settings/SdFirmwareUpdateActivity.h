@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <HalSys.h>
 #include <vector>
 
 #include "activities/Activity.h"
@@ -15,7 +16,7 @@
  *     ESP image checksum, SHA-256 trailer).
  *  3) Push ConfirmationActivity ("Update firmware?").
  *  4) On confirm: raw-write the file into the OTA partition via FirmwareFlasher
- *     while drawing a progress bar; on success ESP.restart().
+ *     while drawing a progress bar; on success restart.
  *
  * Used both from Settings -> System -> "SD Card Firmware Update", and as the only
  * activity launched in boot recovery mode (left side upper button + power at boot).

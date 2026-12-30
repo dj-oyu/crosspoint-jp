@@ -1,6 +1,7 @@
 #include "Section.h"
 
 #include <Arduino.h>
+#include <HalSys.h>
 #include <HalStorage.h>
 #include <Logging.h>
 #include <Serialization.h>
@@ -201,7 +202,7 @@ bool Section::createSectionFile(const int fontId, const float lineCompression, c
   for (int attempt = 0; attempt < 3 && !success; attempt++) {
     if (attempt > 0) {
       LOG_DBG("SCT", "Retrying stream (attempt %d)...", attempt + 1);
-      delay(50);  // Brief delay before retry
+      halDelayMs(50);  // Brief delay before retry
     }
 
     // Remove any incomplete file from previous attempt before retrying
@@ -265,7 +266,7 @@ bool Section::createSectionFile(const int fontId, const float lineCompression, c
 
   // Pre-check heap before heavy allocation work.
   // On ESP32 without C++ exceptions, new/make_shared call abort() on failure.
-  const uint32_t freeHeapBeforeBuild = ESP.getFreeHeap();
+  const uint32_t freeHeapBeforeBuild = halFreeHeap();
   if (freeHeapBeforeBuild < MIN_FREE_HEAP_FOR_SECTION_BUILD) {
     LOG_ERR("SCT", "Insufficient heap for section build (%u bytes free, need %zu), aborting gracefully",
             freeHeapBeforeBuild, MIN_FREE_HEAP_FOR_SECTION_BUILD);

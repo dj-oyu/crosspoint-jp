@@ -1,14 +1,15 @@
 #include "TlsHeapReclaim.h"
 
 #include <Arduino.h>
+#include <HalSys.h>
 #include <FontCacheManager.h>
 #include <FontManager.h>
 #include <GfxRenderer.h>
 #include <Logging.h>
 
 void reclaimHeapForTls(GfxRenderer& renderer, const char* tag) {
-  const int heapBefore = static_cast<int>(ESP.getFreeHeap());
-  const int blkBefore = static_cast<int>(ESP.getMaxAllocHeap());
+  const int heapBefore = static_cast<int>(halFreeHeap());
+  const int blkBefore = static_cast<int>(halMaxAllocHeap());
 
   // ExternalFont LRU caches (~34KB each).
   FontManager& fm = FontManager::getInstance();
@@ -27,6 +28,6 @@ void reclaimHeapForTls(GfxRenderer& renderer, const char* tag) {
     fcm->freeKernLigatureData();
   }
 
-  LOG_DBG(tag, "Reclaimed for TLS: heap %d->%d, blk %d->%d", heapBefore, static_cast<int>(ESP.getFreeHeap()), blkBefore,
-          static_cast<int>(ESP.getMaxAllocHeap()));
+  LOG_DBG(tag, "Reclaimed for TLS: heap %d->%d, blk %d->%d", heapBefore, static_cast<int>(halFreeHeap()), blkBefore,
+          static_cast<int>(halMaxAllocHeap()));
 }

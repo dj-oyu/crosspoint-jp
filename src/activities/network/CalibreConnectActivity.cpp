@@ -1,6 +1,7 @@
 #include "CalibreConnectActivity.h"
 
 #include <mdns.h>
+#include <HalSys.h>
 #include <GfxRenderer.h>
 #include <I18n.h>
 #include <EspWifi.h>
@@ -54,11 +55,11 @@ void CalibreConnectActivity::onExit() {
   stopWebServer();
   mdns_free();
 
-  delay(50);
+  halDelayMs(50);
   EspWifi.disconnect(false);
-  delay(30);
+  halDelayMs(30);
   EspWifi.mode(WIFI_OFF);
-  delay(30);
+  halDelayMs(30);
 }
 
 void CalibreConnectActivity::onWifiSelectionComplete(const bool connected) {
@@ -104,7 +105,7 @@ void CalibreConnectActivity::loop() {
   }
 
   if (webServer && webServer->isRunning()) {
-    const unsigned long timeSinceLastHandleClient = millis() - lastHandleClientTime;
+    const unsigned long timeSinceLastHandleClient = halMillis() - lastHandleClientTime;
     if (lastHandleClientTime > 0 && timeSinceLastHandleClient > 100) {
       LOG_DBG("CAL", "WARNING: %lu ms gap since last handleClient", timeSinceLastHandleClient);
     }
@@ -124,7 +125,7 @@ void CalibreConnectActivity::loop() {
         }
       }
     }
-    lastHandleClientTime = millis();
+    lastHandleClientTime = halMillis();
 
     const auto status = webServer->getWsUploadStatus();
     bool changed = false;
@@ -150,7 +151,7 @@ void CalibreConnectActivity::loop() {
       lastProcessedCompleteAt = status.lastCompleteAt;  // Mark this value as processed
       changed = true;
     }
-    if (lastCompleteAt > 0 && (millis() - lastCompleteAt) >= 6000) {
+    if (lastCompleteAt > 0 && (halMillis() - lastCompleteAt) >= 6000) {
       lastCompleteAt = 0;
       lastCompleteName.clear();
       // Note: we DON'T reset lastProcessedCompleteAt here, so we won't re-process the old server value
@@ -223,7 +224,7 @@ void CalibreConnectActivity::render(RenderLock&&) {
       y += height + metrics.verticalSpacing * 2 + metrics.progressBarHeight;
     }
 
-    if (lastCompleteAt > 0 && (millis() - lastCompleteAt) < 6000) {
+    if (lastCompleteAt > 0 && (halMillis() - lastCompleteAt) < 6000) {
       std::string msg = std::string(tr(STR_CALIBRE_RECEIVED)) + lastCompleteName;
       msg = renderer.truncatedText(SMALL_FONT_ID, msg.c_str(), textWidth, EpdFontFamily::REGULAR);
       renderer.drawText(SMALL_FONT_ID, textX, y, msg.c_str());

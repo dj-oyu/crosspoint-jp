@@ -1,6 +1,7 @@
 #include "CrossPointWebServerActivity.h"
 
 #include <mdns.h>
+#include <HalSys.h>
 #include "network/CaptiveDns.h"
 #include <GfxRenderer.h>
 #include <I18n.h>
@@ -37,7 +38,7 @@ constexpr uint16_t DNS_PORT = 53;
 void CrossPointWebServerActivity::onEnter() {
   Activity::onEnter();
 
-  LOG_DBG("WEBACT", "Free heap at onEnter: %d bytes", ESP.getFreeHeap());
+  LOG_DBG("WEBACT", "Free heap at onEnter: %d bytes", halFreeHeap());
 
   // Reset state
   state = WebServerActivityState::MODE_SELECTION;
@@ -63,7 +64,7 @@ void CrossPointWebServerActivity::onEnter() {
 void CrossPointWebServerActivity::onExit() {
   Activity::onExit();
 
-  LOG_DBG("WEBACT", "Free heap at onExit start: %d bytes", ESP.getFreeHeap());
+  LOG_DBG("WEBACT", "Free heap at onExit start: %d bytes", halFreeHeap());
 
   state = WebServerActivityState::SHUTTING_DOWN;
 
@@ -82,7 +83,7 @@ void CrossPointWebServerActivity::onExit() {
   }
 
   // Brief wait for LWIP stack to flush pending packets
-  delay(50);
+  halDelayMs(50);
 
   // Disconnect WiFi gracefully
   if (isApMode) {
@@ -92,11 +93,11 @@ void CrossPointWebServerActivity::onExit() {
     LOG_DBG("WEBACT", "Disconnecting WiFi (graceful)...");
     EspWifi.disconnect(false);  // false = don't erase credentials, send disconnect frame
   }
-  delay(30);  // Allow disconnect frame to be sent
+  halDelayMs(30);  // Allow disconnect frame to be sent
 
   LOG_DBG("WEBACT", "Setting WiFi mode OFF...");
   EspWifi.mode(WIFI_OFF);
-  delay(30);  // Allow WiFi hardware to power down
+  halDelayMs(30);  // Allow WiFi hardware to power down
 
   // Detach the borrowed framebuffer (non-owning release: does NOT free it)
   // and un-borrow frameBuffer0, then re-acquire the 50 KB ScratchArena AFTER
@@ -107,10 +108,10 @@ void CrossPointWebServerActivity::onExit() {
   globalScratchArena().release();
   renderer.returnFrameBuffer();
   if (!globalScratchArena().init(50000)) {
-    LOG_ERR("WEBACT", "ScratchArena re-init failed (free=%d, maxAlloc=%d)", ESP.getFreeHeap(), ESP.getMaxAllocHeap());
+    LOG_ERR("WEBACT", "ScratchArena re-init failed (free=%d, maxAlloc=%d)", halFreeHeap(), halMaxAllocHeap());
   }
 
-  LOG_DBG("WEBACT", "Free heap at onExit end: %d bytes", ESP.getFreeHeap());
+  LOG_DBG("WEBACT", "Free heap at onExit end: %d bytes", halFreeHeap());
 }
 
 void CrossPointWebServerActivity::onNetworkModeSelected(const NetworkMode mode) {
@@ -197,11 +198,11 @@ void CrossPointWebServerActivity::onWifiSelectionComplete(const bool connected) 
 
 void CrossPointWebServerActivity::startAccessPoint() {
   LOG_DBG("WEBACT", "Starting Access Point mode...");
-  LOG_DBG("WEBACT", "Free heap before AP start: %d bytes", ESP.getFreeHeap());
+  LOG_DBG("WEBACT", "Free heap before AP start: %d bytes", halFreeHeap());
 
   // Configure and start the AP
   EspWifi.mode(WIFI_AP);
-  delay(100);
+  halDelayMs(100);
 
   // Start soft AP
   bool apStarted;
@@ -218,7 +219,7 @@ void CrossPointWebServerActivity::startAccessPoint() {
     return;
   }
 
-  delay(100);  // Wait for AP to fully initialize
+  halDelayMs(100);  // Wait for AP to fully initialize
 
   // Get AP IP address
   const IPAddress apIP = EspWifi.softAPIP();
@@ -244,7 +245,7 @@ void CrossPointWebServerActivity::startAccessPoint() {
   dnsServer->start(DNS_PORT, apIP[0], apIP[1], apIP[2], apIP[3]);
   LOG_DBG("WEBACT", "DNS server started for captive portal");
 
-  LOG_DBG("WEBACT", "Free heap after AP start: %d bytes", ESP.getFreeHeap());
+  LOG_DBG("WEBACT", "Free heap after AP start: %d bytes", halFreeHeap());
 
   // Start the web server
   startWebServer();
@@ -292,8 +293,8 @@ void CrossPointWebServerActivity::loop() {
     // STA mode: Monitor WiFi connection health
     if (!isApMode && webServer && webServer->isRunning()) {
       static unsigned long lastWifiCheck = 0;
-      if (millis() - lastWifiCheck > 2000) {  // Check every 2 seconds
-        lastWifiCheck = millis();
+      if (halMillis() - lastWifiCheck > 2000) {  // Check every 2 seconds
+        lastWifiCheck = halMillis();
         const wl_status_t wifiStatus = EspWifi.status();
         if (wifiStatus != WL_CONNECTED) {
           LOG_DBG("WEBACT", "WiFi disconnected! Status: %d", wifiStatus);
@@ -312,7 +313,7 @@ void CrossPointWebServerActivity::loop() {
 
     // Handle web server requests - maximize throughput with watchdog safety
     if (webServer && webServer->isRunning()) {
-      const unsigned long timeSinceLastHandleClient = millis() - lastHandleClientTime;
+      const unsigned long timeSinceLastHandleClient = halMillis() - lastHandleClientTime;
 
       // Log if there's a significant gap between handleClient calls (>100ms)
       if (lastHandleClientTime > 0 && timeSinceLastHandleClient > 100) {
@@ -344,7 +345,7 @@ void CrossPointWebServerActivity::loop() {
           }
         }
       }
-      lastHandleClientTime = millis();
+      lastHandleClientTime = halMillis();
     }
 
     // Handle exit on Back button (also check outside loop)
@@ -397,7 +398,7 @@ void CrossPointWebServerActivity::render(RenderLock&&) {
       if (uint8_t* fb = renderer.borrowFrameBuffer(&fbSize)) {
         globalScratchArena().attach(fb, fbSize);
         LOG_DBG("WEBACT", "ScratchArena attached to frameBuffer0 (%zu bytes); free heap: %d bytes, max alloc heap: %d bytes",
-                fbSize, ESP.getFreeHeap(), ESP.getMaxAllocHeap());
+                fbSize, halFreeHeap(), halMaxAllocHeap());
       }
     }
   }

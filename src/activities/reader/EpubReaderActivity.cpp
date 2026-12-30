@@ -1,6 +1,7 @@
 #include "EpubReaderActivity.h"
 
 #include <Bench.h>
+#include <HalSys.h>
 #include <Epub/InlineImage.h>
 #include <Epub/Page.h>
 #include <Epub/blocks/TextBlock.h>
@@ -159,11 +160,11 @@ void EpubReaderActivity::loop() {
 
     // Skips page turn if renderingMutex is busy
     if (RenderLock::peek()) {
-      lastPageTurnTime = millis();
+      lastPageTurnTime = halMillis();
       return;
     }
 
-    if ((millis() - lastPageTurnTime) >= pageTurnDuration) {
+    if ((halMillis() - lastPageTurnTime) >= pageTurnDuration) {
       pageTurn(true);
       return;
     }
@@ -255,7 +256,7 @@ void EpubReaderActivity::loop() {
     const bool skipForward = verticalMode ? !nextTriggered : nextTriggered;
     const int targetSpineIndex = skipForward ? currentSpineIndex + 1 : currentSpineIndex - 1;
     if (targetSpineIndex >= 0 && targetSpineIndex < epub->getSpineItemsCount()) {
-      lastPageTurnTime = millis();
+      lastPageTurnTime = halMillis();
       // We don't want to delete the section mid-render, so grab the semaphore
       {
         RenderLock lock(*this);
@@ -563,7 +564,7 @@ void EpubReaderActivity::toggleAutoPageTurn(const uint8_t selectedPageTurnOption
     return;
   }
 
-  lastPageTurnTime = millis();
+  lastPageTurnTime = halMillis();
   // calculates page turn duration by dividing by number of pages
   pageTurnDuration = (1UL * 60 * 1000) / PAGE_TURN_LABELS[selectedPageTurnOption];
   automaticPageTurnActive = true;
@@ -608,7 +609,7 @@ void EpubReaderActivity::pageTurn(bool isForwardTurn) {
       }
     }
   }
-  lastPageTurnTime = millis();
+  lastPageTurnTime = halMillis();
   requestUpdate();
 }
 
@@ -822,7 +823,7 @@ void EpubReaderActivity::render(RenderLock&& lock) {
                                       ds.paragraphAlignment, viewportWidth, viewportHeight, ds.hyphenationEnabled,
                                       ds.firstLineIndent, SETTINGS.embeddedStyle, SETTINGS.imageRendering, verticalMode,
                                       ds.charSpacing, popupFn, headingFontIds, SETTINGS.getTableFontId(verticalMode))) {
-        LOG_ERR("ERS", "Failed to persist page data to SD (free heap: %d)", ESP.getFreeHeap());
+        LOG_ERR("ERS", "Failed to persist page data to SD (free heap: %d)", halFreeHeap());
         section.reset();
         // Show error and return to home to avoid infinite retry loop
         // (loop() would call requestUpdate() → render() → same failure)
@@ -910,9 +911,9 @@ void EpubReaderActivity::render(RenderLock&& lock) {
     // Collect footnotes from the loaded page
     currentPageFootnotes = std::move(p->footnotes);
 
-    const auto start = millis();
+    const auto start = halMillis();
     renderContents(std::move(p), orientedMarginTop, orientedMarginRight, orientedMarginBottom, orientedMarginLeft);
-    LOG_DBG("ERS", "Rendered page in %dms", millis() - start);
+    LOG_DBG("ERS", "Rendered page in %ums", static_cast<unsigned>(halMillis() - start));
   }
   silentIndexNextChapterIfNeeded(viewportWidth, viewportHeight);
   {
@@ -998,7 +999,7 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
                                         const int orientedMarginRight, const int orientedMarginBottom,
                                         const int orientedMarginLeft) {
   const int viewportWidth = renderer.getScreenWidth() - orientedMarginLeft - orientedMarginRight;
-  const auto t0 = millis();
+  const auto t0 = halMillis();
 
   // Preload external font glyphs: collect codepoints from page, sort them,
   // and batch-read from SD sequentially. Much faster than random reads during render.
@@ -1023,7 +1024,7 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
   page->render(renderer, SETTINGS.getReaderFontId(verticalMode), orientedMarginLeft, orientedMarginTop,
                viewportWidth);  // scan pass
   scope.endScanAndPrewarm();
-  const auto tPrewarm = millis();
+  const auto tPrewarm = halMillis();
 
   // Force special handling for pages with images when anti-aliasing is on
   bool imagePageWithAA = page->hasImages() && SETTINGS.getDirectionSettings(verticalMode).textAntiAliasing;
@@ -1038,7 +1039,7 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
   // ステータスバーはグレーパスで描き直さないので常に Sharp で描く
   renderer.setGlyphInk(GfxRenderer::GlyphInk::Sharp);
   renderStatusBar();
-  const auto tBwRender = millis();
+  const auto tBwRender = halMillis();
 
   if (imagePageWithAA) {
     // Double FAST_REFRESH with selective image blanking (pablohc's technique):
@@ -1065,11 +1066,11 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
   } else {
     ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh);
   }
-  const auto tDisplay = millis();
+  const auto tDisplay = halMillis();
 
   // Save bw buffer to reset buffer state after grayscale data sync
   renderer.storeBwBuffer();
-  const auto tBwStore = millis();
+  const auto tBwStore = halMillis();
 
   // Grayscale rendering - skip for external fonts (1-bit bitmap, no antialiasing benefit)
   if (grayscaleText) {
@@ -1078,7 +1079,7 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
     page->render(renderer, SETTINGS.getReaderFontId(verticalMode), orientedMarginLeft, orientedMarginTop,
                  viewportWidth);
     renderer.copyGrayscaleLsbBuffers();
-    const auto tGrayLsb = millis();
+    const auto tGrayLsb = halMillis();
 
     // Render and copy to MSB buffer
     renderer.clearScreen(0x00);
@@ -1086,32 +1087,36 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
     page->render(renderer, SETTINGS.getReaderFontId(verticalMode), orientedMarginLeft, orientedMarginTop,
                  viewportWidth);
     renderer.copyGrayscaleMsbBuffers();
-    const auto tGrayMsb = millis();
+    const auto tGrayMsb = halMillis();
 
     // display grayscale part
     renderer.displayGrayBuffer();
-    const auto tGrayDisplay = millis();
+    const auto tGrayDisplay = halMillis();
     renderer.setRenderMode(GfxRenderer::BW);
     // restore the bw data
     renderer.restoreBwBuffer();
-    const auto tBwRestore = millis();
+    const auto tBwRestore = halMillis();
 
-    const auto tEnd = millis();
+    const auto tEnd = halMillis();
     LOG_DBG("ERS",
-            "Page render: prewarm=%lums bw_render=%lums display=%lums bw_store=%lums "
-            "gray_lsb=%lums gray_msb=%lums gray_display=%lums bw_restore=%lums total=%lums",
-            tPrewarm - t0, tBwRender - tPrewarm, tDisplay - tBwRender, tBwStore - tDisplay, tGrayLsb - tBwStore,
-            tGrayMsb - tGrayLsb, tGrayDisplay - tGrayMsb, tBwRestore - tGrayDisplay, tEnd - t0);
+            "Page render: prewarm=%ums bw_render=%ums display=%ums bw_store=%ums "
+            "gray_lsb=%ums gray_msb=%ums gray_display=%ums bw_restore=%ums total=%ums",
+            static_cast<unsigned>(tPrewarm - t0), static_cast<unsigned>(tBwRender - tPrewarm),
+            static_cast<unsigned>(tDisplay - tBwRender), static_cast<unsigned>(tBwStore - tDisplay),
+            static_cast<unsigned>(tGrayLsb - tBwStore), static_cast<unsigned>(tGrayMsb - tGrayLsb),
+            static_cast<unsigned>(tGrayDisplay - tGrayMsb), static_cast<unsigned>(tBwRestore - tGrayDisplay),
+            static_cast<unsigned>(tEnd - t0));
   } else {
     // restore the bw data
     renderer.restoreBwBuffer();
-    const auto tBwRestore = millis();
+    const auto tBwRestore = halMillis();
 
-    const auto tEnd = millis();
+    const auto tEnd = halMillis();
     LOG_DBG("ERS",
-            "Page render: prewarm=%lums bw_render=%lums display=%lums bw_store=%lums bw_restore=%lums total=%lums",
-            tPrewarm - t0, tBwRender - tPrewarm, tDisplay - tBwRender, tBwStore - tDisplay, tBwRestore - tBwStore,
-            tEnd - t0);
+            "Page render: prewarm=%ums bw_render=%ums display=%ums bw_store=%ums bw_restore=%ums total=%ums",
+            static_cast<unsigned>(tPrewarm - t0), static_cast<unsigned>(tBwRender - tPrewarm),
+            static_cast<unsigned>(tDisplay - tBwRender), static_cast<unsigned>(tBwStore - tDisplay),
+            static_cast<unsigned>(tBwRestore - tBwStore), static_cast<unsigned>(tEnd - t0));
   }
 }
 

@@ -1,6 +1,7 @@
 #include "FileBrowserActivity.h"
 
 #include <Arduino.h>
+#include <HalSys.h>
 #include <FsHelpers.h>
 #include <GfxRenderer.h>
 #include <HalStorage.h>
@@ -234,12 +235,12 @@ void FileBrowserActivity::loadFiles() {
   // ここで測っている時間は閾値の妥当性を実機で確かめるためのもの。
   // 蔵書数やカードの速度で分岐点は動くので、体感が変わったときに両経路の
   // ms を見比べられるようにしてある（LOG_DBG なのでリリースビルドには残らない）。
-  const uint32_t statusStartMs = millis();
+  const uint32_t statusStartMs = halMillis();
   if (!statusIndex && bookCount <= DIRECT_STATUS_LOOKUP_MAX_BOOKS) {
     std::transform(files.begin(), files.end(), std::back_inserter(fileStatuses),
                    [&](const std::string& file) { return getReadingStatus(fullBase + file, "/.crosspoint"); });
     LOG_DBG("FBA", "%s: %u books, status direct %lums", basepath.c_str(), static_cast<unsigned>(bookCount),
-            static_cast<unsigned long>(millis() - statusStartMs));
+            static_cast<unsigned long>(halMillis() - statusStartMs));
     return;
   }
 
@@ -250,7 +251,7 @@ void FileBrowserActivity::loadFiles() {
   std::transform(files.begin(), files.end(), std::back_inserter(fileStatuses),
                  [&](const std::string& file) { return statusIndex->lookup(fullBase + file); });
   LOG_DBG("FBA", "%s: %u books, status index(%s) %lums", basepath.c_str(), static_cast<unsigned>(bookCount),
-          hadIndex ? "reused" : "built", static_cast<unsigned long>(millis() - statusStartMs));
+          hadIndex ? "reused" : "built", static_cast<unsigned long>(halMillis() - statusStartMs));
 }
 
 void FileBrowserActivity::onEnter() {

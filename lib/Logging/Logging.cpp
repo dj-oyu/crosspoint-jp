@@ -1,6 +1,7 @@
 #include "Logging.h"
 
 #include <string>
+#include <HalSys.h>
 
 #define MAX_ENTRY_LEN 256
 #define MAX_LOG_LINES 16
@@ -40,7 +41,7 @@ void logPrintf(const char* level, const char* origin, const char* format, ...) {
   char* c = buf;
   // add timestamp, level and origin
   {
-    unsigned long ms = millis();
+    unsigned long ms = halMillis();
     int len = snprintf(c, sizeof(buf), "[%lu] [%s] [%s] ", ms, level, origin);
     // error while writing => return
     if (len < 0) {
