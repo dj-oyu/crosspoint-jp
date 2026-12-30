@@ -10,7 +10,7 @@
 #include <BufferedWriter.h>
 #include <Memory.h>
 #include <ScratchArena.h>
-#include <WiFi.h>
+#include <EspWifi.h>
 #include <esp_task_wdt.h>
 #include <esp_err.h>
 #include <esp_http_server.h>
@@ -293,12 +293,12 @@ void CrossPointWebServer::begin() {
   }
 
   // Check if we have a valid network connection (either STA connected or AP mode)
-  const wifi_mode_t wifiMode = WiFi.getMode();
-  const bool isStaConnected = (wifiMode & WIFI_MODE_STA) && (WiFi.status() == WL_CONNECTED);
-  const bool isInApMode = (wifiMode & WIFI_MODE_AP) && (WiFi.softAPgetStationNum() >= 0);  // AP is running
+  const wifi_mode_t wifiMode = EspWifi.getMode();
+  const bool isStaConnected = (wifiMode & WIFI_MODE_STA) && (EspWifi.status() == WL_CONNECTED);
+  const bool isInApMode = (wifiMode & WIFI_MODE_AP) && (EspWifi.softAPgetStationNum() >= 0);  // AP is running
 
   if (!isStaConnected && !isInApMode) {
-    LOG_DBG("WEB", "Cannot start webserver - no valid network (mode=%d, status=%d)", wifiMode, WiFi.status());
+    LOG_DBG("WEB", "Cannot start webserver - no valid network (mode=%d, status=%d)", wifiMode, EspWifi.status());
     return;
   }
 
@@ -313,7 +313,7 @@ void CrossPointWebServer::begin() {
 
   // Disable WiFi sleep to improve responsiveness and prevent 'unreachable' errors.
   // This is critical for reliable web server operation on ESP32.
-  WiFi.setSleep(false);
+  EspWifi.setSleep(false);
 
   // Note: WebServer class doesn't have setNoDelay() in the standard ESP32 library.
   // We rely on disabling WiFi sleep for responsiveness.
@@ -406,7 +406,7 @@ void CrossPointWebServer::begin() {
 
   LOG_DBG("WEB", "Web server started on port %d", port);
   // Show the correct IP based on network mode
-  const String ipAddr = apMode ? WiFi.softAPIP().toString() : WiFi.localIP().toString();
+  const String ipAddr = apMode ? EspWifi.softAPIP().toString() : EspWifi.localIP().toString();
   LOG_DBG("WEB", "Access at http://%s/", ipAddr.c_str());
   LOG_DBG("WEB", "WebSocket at ws://%s/ws", ipAddr.c_str());
   LOG_DBG("WEB", "[MEM] Free heap after server.begin(): %d bytes", ESP.getFreeHeap());
@@ -517,7 +517,7 @@ void CrossPointWebServer::handleClient() {
     if (len > 0) {
       buffer[len] = '\0';
       if (strcmp(buffer, "hello") == 0) {
-        String hostname = WiFi.getHostname();
+        String hostname = EspWifi.getHostname();
         if (hostname.isEmpty()) {
           hostname = "crosspoint";
         }
@@ -576,13 +576,13 @@ void CrossPointWebServer::handleNotFound() const {
 
 void CrossPointWebServer::handleStatus() const {
   // Get correct IP based on AP vs STA mode
-  const String ipAddr = apMode ? WiFi.softAPIP().toString() : WiFi.localIP().toString();
+  const String ipAddr = apMode ? EspWifi.softAPIP().toString() : EspWifi.localIP().toString();
 
   JsonDocument doc;
   doc["version"] = CROSSPOINT_VERSION;
   doc["ip"] = ipAddr;
   doc["mode"] = apMode ? "AP" : "STA";
-  doc["rssi"] = apMode ? 0 : WiFi.RSSI();
+  doc["rssi"] = apMode ? 0 : EspWifi.RSSI();
   doc["freeHeap"] = ESP.getFreeHeap();
   doc["uptime"] = millis() / 1000;
   doc["screenWidth"] = renderer.getScreenWidth();
@@ -2047,31 +2047,31 @@ void CrossPointWebServer::handleWifiScan() const {
   LOG_DBG("WEB", "WiFi scan requested");
 
   // In AP mode we need to briefly enable STA to scan, without tearing down the AP.
-  const wifi_mode_t prevMode = WiFi.getMode();
+  const wifi_mode_t prevMode = EspWifi.getMode();
   if (apMode) {
-    WiFi.mode(WIFI_AP_STA);
+    EspWifi.mode(WIFI_AP_STA);
     delay(100);
   }
 
   // Use async scan to avoid long blocking calls that can trigger task watchdog resets.
   const unsigned long scanStart = millis();
   constexpr unsigned long SCAN_TIMEOUT_MS = 20000;
-  WiFi.scanNetworks(/*async=*/true, /*show_hidden=*/false);
+  EspWifi.scanNetworks(/*async=*/true, /*show_hidden=*/false);
 
   int n = WIFI_SCAN_RUNNING;
   while (n == WIFI_SCAN_RUNNING && (millis() - scanStart) < SCAN_TIMEOUT_MS) {
     if (esp_task_wdt_status(nullptr) == ESP_OK) esp_task_wdt_reset();
     delay(20);
-    n = WiFi.scanComplete();
+    n = EspWifi.scanComplete();
   }
 
   // Restore previous WiFi mode after scan
   if (apMode && prevMode != WIFI_AP_STA) {
-    WiFi.mode(prevMode);
+    EspWifi.mode(prevMode);
   }
 
   if (n == WIFI_SCAN_RUNNING) {
-    WiFi.scanDelete();
+    EspWifi.scanDelete();
     server->send(500, "application/json", "{\"error\":\"Scan timeout\"}");
     LOG_ERR("WEB", "WiFi scan timed out after %lu ms", millis() - scanStart);
     return;
@@ -2086,10 +2086,10 @@ void CrossPointWebServer::handleWifiScan() const {
   // De-duplicate by SSID, keeping the strongest signal
   std::map<String, int> bestIndex;
   for (int i = 0; i < n; i++) {
-    const String ssid = WiFi.SSID(i);
+    const String ssid = EspWifi.SSID(i);
     if (ssid.isEmpty()) continue;  // Skip hidden networks
     auto it = bestIndex.find(ssid);
-    if (it == bestIndex.end() || WiFi.RSSI(i) > WiFi.RSSI(it->second)) {
+    if (it == bestIndex.end() || EspWifi.RSSI(i) > EspWifi.RSSI(it->second)) {
       bestIndex[ssid] = i;
     }
   }
@@ -2103,10 +2103,10 @@ void CrossPointWebServer::handleWifiScan() const {
     first = false;
 
     JsonDocument doc;
-    doc["ssid"] = WiFi.SSID(i);
-    doc["rssi"] = WiFi.RSSI(i);
-    doc["encrypted"] = (WiFi.encryptionType(i) != WIFI_AUTH_OPEN);
-    doc["saved"] = WIFI_STORE.hasSavedCredential(WiFi.SSID(i).c_str());
+    doc["ssid"] = EspWifi.SSID(i);
+    doc["rssi"] = EspWifi.RSSI(i);
+    doc["encrypted"] = (EspWifi.encryptionType(i) != WIFI_AUTH_OPEN);
+    doc["saved"] = WIFI_STORE.hasSavedCredential(EspWifi.SSID(i).c_str());
 
     char buf[256];
     serializeJson(doc, buf, sizeof(buf));
@@ -2114,7 +2114,7 @@ void CrossPointWebServer::handleWifiScan() const {
   }
   json += "]";
 
-  WiFi.scanDelete();
+  EspWifi.scanDelete();
   server->send(200, "application/json", json);
   LOG_DBG("WEB", "WiFi scan returned %d unique networks", bestIndex.size());
 }

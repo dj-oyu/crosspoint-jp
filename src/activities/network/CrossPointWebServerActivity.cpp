@@ -1,11 +1,11 @@
 #include "CrossPointWebServerActivity.h"
 
-#include <DNSServer.h>
-#include <ESPmDNS.h>
+#include <mdns.h>
+#include "network/CaptiveDns.h"
 #include <GfxRenderer.h>
 #include <I18n.h>
 #include <ScratchArena.h>
-#include <WiFi.h>
+#include <EspWifi.h>
 #include <esp_task_wdt.h>
 
 #include <algorithm>
@@ -30,7 +30,7 @@ constexpr int QR_CODE_WIDTH = 198;
 constexpr int QR_CODE_HEIGHT = 198;
 
 // DNS server for captive portal (redirects all DNS queries to our IP)
-DNSServer* dnsServer = nullptr;
+CaptiveDnsServer* dnsServer = nullptr;
 constexpr uint16_t DNS_PORT = 53;
 }  // namespace
 
@@ -71,7 +71,7 @@ void CrossPointWebServerActivity::onExit() {
   stopWebServer();
 
   // Stop mDNS
-  MDNS.end();
+  mdns_free();
 
   // Stop DNS server if running (AP mode)
   if (dnsServer) {
@@ -87,15 +87,15 @@ void CrossPointWebServerActivity::onExit() {
   // Disconnect WiFi gracefully
   if (isApMode) {
     LOG_DBG("WEBACT", "Stopping WiFi AP...");
-    WiFi.softAPdisconnect(true);
+    EspWifi.softAPdisconnect(true);
   } else {
     LOG_DBG("WEBACT", "Disconnecting WiFi (graceful)...");
-    WiFi.disconnect(false);  // false = don't erase credentials, send disconnect frame
+    EspWifi.disconnect(false);  // false = don't erase credentials, send disconnect frame
   }
   delay(30);  // Allow disconnect frame to be sent
 
   LOG_DBG("WEBACT", "Setting WiFi mode OFF...");
-  WiFi.mode(WIFI_OFF);
+  EspWifi.mode(WIFI_OFF);
   delay(30);  // Allow WiFi hardware to power down
 
   // Detach the borrowed framebuffer (non-owning release: does NOT free it)
@@ -145,7 +145,7 @@ void CrossPointWebServerActivity::onNetworkModeSelected(const NetworkMode mode) 
   if (mode == NetworkMode::JOIN_NETWORK) {
     // STA mode - launch WiFi selection
     LOG_DBG("WEBACT", "Turning on WiFi (STA mode)...");
-    WiFi.mode(WIFI_STA);
+    EspWifi.mode(WIFI_STA);
 
     state = WebServerActivityState::WIFI_SELECTION;
     LOG_DBG("WEBACT", "Launching WifiSelectionActivity...");
@@ -174,7 +174,7 @@ void CrossPointWebServerActivity::onWifiSelectionComplete(const bool connected) 
     isApMode = false;
 
     // Start mDNS for hostname resolution
-    if (MDNS.begin(AP_HOSTNAME)) {
+    if ((mdns_init() == ESP_OK && mdns_hostname_set(AP_HOSTNAME) == ESP_OK)) {
       LOG_DBG("WEBACT", "mDNS started: http://%s.local/", AP_HOSTNAME);
     }
 
@@ -200,16 +200,16 @@ void CrossPointWebServerActivity::startAccessPoint() {
   LOG_DBG("WEBACT", "Free heap before AP start: %d bytes", ESP.getFreeHeap());
 
   // Configure and start the AP
-  WiFi.mode(WIFI_AP);
+  EspWifi.mode(WIFI_AP);
   delay(100);
 
   // Start soft AP
   bool apStarted;
   if (AP_PASSWORD && strlen(AP_PASSWORD) >= 8) {
-    apStarted = WiFi.softAP(AP_SSID, AP_PASSWORD, AP_CHANNEL, false, AP_MAX_CONNECTIONS);
+    apStarted = EspWifi.softAP(AP_SSID, AP_PASSWORD, AP_CHANNEL, false, AP_MAX_CONNECTIONS);
   } else {
     // Open network (no password)
-    apStarted = WiFi.softAP(AP_SSID, nullptr, AP_CHANNEL, false, AP_MAX_CONNECTIONS);
+    apStarted = EspWifi.softAP(AP_SSID, nullptr, AP_CHANNEL, false, AP_MAX_CONNECTIONS);
   }
 
   if (!apStarted) {
@@ -221,7 +221,7 @@ void CrossPointWebServerActivity::startAccessPoint() {
   delay(100);  // Wait for AP to fully initialize
 
   // Get AP IP address
-  const IPAddress apIP = WiFi.softAPIP();
+  const IPAddress apIP = EspWifi.softAPIP();
   char ipStr[16];
   snprintf(ipStr, sizeof(ipStr), "%d.%d.%d.%d", apIP[0], apIP[1], apIP[2], apIP[3]);
   connectedIP = ipStr;
@@ -232,7 +232,7 @@ void CrossPointWebServerActivity::startAccessPoint() {
   LOG_DBG("WEBACT", "IP: %s", connectedIP.c_str());
 
   // Start mDNS for hostname resolution
-  if (MDNS.begin(AP_HOSTNAME)) {
+  if ((mdns_init() == ESP_OK && mdns_hostname_set(AP_HOSTNAME) == ESP_OK)) {
     LOG_DBG("WEBACT", "mDNS started: http://%s.local/", AP_HOSTNAME);
   } else {
     LOG_DBG("WEBACT", "WARNING: mDNS failed to start");
@@ -240,9 +240,8 @@ void CrossPointWebServerActivity::startAccessPoint() {
 
   // Start DNS server for captive portal behavior
   // This redirects all DNS queries to our IP, making any domain typed resolve to us
-  dnsServer = new DNSServer();
-  dnsServer->setErrorReplyCode(DNSReplyCode::NoError);
-  dnsServer->start(DNS_PORT, "*", apIP);
+  dnsServer = new CaptiveDnsServer();
+  dnsServer->start(DNS_PORT, apIP[0], apIP[1], apIP[2], apIP[3]);
   LOG_DBG("WEBACT", "DNS server started for captive portal");
 
   LOG_DBG("WEBACT", "Free heap after AP start: %d bytes", ESP.getFreeHeap());
@@ -295,7 +294,7 @@ void CrossPointWebServerActivity::loop() {
       static unsigned long lastWifiCheck = 0;
       if (millis() - lastWifiCheck > 2000) {  // Check every 2 seconds
         lastWifiCheck = millis();
-        const wl_status_t wifiStatus = WiFi.status();
+        const wl_status_t wifiStatus = EspWifi.status();
         if (wifiStatus != WL_CONNECTED) {
           LOG_DBG("WEBACT", "WiFi disconnected! Status: %d", wifiStatus);
           // Show error and exit gracefully
@@ -304,7 +303,7 @@ void CrossPointWebServerActivity::loop() {
           return;
         }
         // Log weak signal warnings
-        const int rssi = WiFi.RSSI();
+        const int rssi = EspWifi.RSSI();
         if (rssi < -75) {
           LOG_DBG("WEBACT", "Warning: Weak WiFi signal: %d dBm", rssi);
         }

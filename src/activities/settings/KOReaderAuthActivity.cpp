@@ -2,7 +2,7 @@
 
 #include <GfxRenderer.h>
 #include <I18n.h>
-#include <WiFi.h>
+#include <EspWifi.h>
 
 #include "KOReaderCredentialStore.h"
 #include "KOReaderSyncClient.h"
@@ -52,7 +52,7 @@ void KOReaderAuthActivity::onEnter() {
   Activity::onEnter();
 
   // Check if already connected
-  if (WiFi.status() == WL_CONNECTED) {
+  if (EspWifi.status() == WL_CONNECTED) {
     onWifiSelectionComplete(true);
     return;
   }
@@ -66,9 +66,9 @@ void KOReaderAuthActivity::onExit() {
   Activity::onExit();
 
   // Turn off wifi
-  WiFi.disconnect(false);
+  EspWifi.disconnect(false);
   delay(100);
-  WiFi.mode(WIFI_OFF);
+  EspWifi.mode(WIFI_OFF);
   delay(100);
 }
 

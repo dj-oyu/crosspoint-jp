@@ -2,7 +2,7 @@
 
 #include <GfxRenderer.h>
 #include <I18n.h>
-#include <WiFi.h>
+#include <EspWifi.h>
 
 #include "BuildInfo.h"
 #include "CrossPointSettings.h"
@@ -56,8 +56,8 @@ void OtaUpdateActivity::onEnter() {
   Activity::onEnter();
 
   // Turn on WiFi immediately
-  LOG_DBG("OTA", "Turning on WiFi...");
-  WiFi.mode(WIFI_STA);
+  LOG_DBG("OTA", "Turning on EspWifi...");
+  EspWifi.mode(WIFI_STA);
 
   // Launch WiFi selection subactivity
   LOG_DBG("OTA", "Launching WifiSelectionActivity...");
@@ -69,9 +69,9 @@ void OtaUpdateActivity::onExit() {
   Activity::onExit();
 
   // Turn off wifi
-  WiFi.disconnect(false);  // false = don't erase credentials, send disconnect frame
+  EspWifi.disconnect(false);  // false = don't erase credentials, send disconnect frame
   delay(100);              // Allow disconnect frame to be sent
-  WiFi.mode(WIFI_OFF);
+  EspWifi.mode(WIFI_OFF);
   delay(100);  // Allow WiFi hardware to fully power down
 }
 
