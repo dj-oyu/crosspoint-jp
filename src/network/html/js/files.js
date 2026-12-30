@@ -1519,6 +1519,10 @@ function buildXtcContainer(pagesData, width, height, isRtl, sourceFilename) {
 // Default conversion settings
 const DEFAULT_MAX_WIDTH = 480;
 const DEFAULT_MAX_HEIGHT = 800;
+// Comfortable decode cap for embedded non-split images (benchmarked on X4 COM15:
+// 800x1200 EIGHT_BIT_GRAYSCALE JPEG ≈ 600-688 ms, flat 18.4 KB peak RAM)
+const DEFAULT_IMG_MAX_WIDTH = 800;
+const DEFAULT_IMG_MAX_HEIGHT = 1200;
 const DEFAULT_JPEG_QUALITY = 85;
 const DEFAULT_ENABLE_GRAYSCALE = true;
 // Note: Overlap is now always centered distribution (min 5%)
@@ -1526,6 +1530,8 @@ const DEFAULT_ENABLE_GRAYSCALE = true;
 // Dynamic conversion settings (updated by UI)
 let MAX_WIDTH = DEFAULT_MAX_WIDTH;
 let MAX_HEIGHT = DEFAULT_MAX_HEIGHT;
+let IMG_MAX_WIDTH = DEFAULT_IMG_MAX_WIDTH;
+let IMG_MAX_HEIGHT = DEFAULT_IMG_MAX_HEIGHT;
 let JPEG_QUALITY = DEFAULT_JPEG_QUALITY;
 let ENABLE_GRAYSCALE = DEFAULT_ENABLE_GRAYSCALE;
 let HANDEDNESS = 'right'; // 'right' = clockwise (right-handed), 'left' = counter-clockwise (left-handed)
@@ -1573,16 +1579,18 @@ async function fetchVersion() {
 }
 
 // Optimize EPUBは常に縦向き読書を想定: 短辺=MAX_WIDTH, 長辺=MAX_HEIGHT
-// デバイス向きに依存しないよう min/max で正規化する
+// 分割モード(H/V-Split)は画面解像度基準、通常/回転埋め込みは快適上限(800×1200)を適用する
 function updateOptimizerDimensions() {
   MAX_WIDTH  = Math.min(deviceScreenWidth, deviceScreenHeight);
   MAX_HEIGHT = Math.max(deviceScreenWidth, deviceScreenHeight);
+  IMG_MAX_WIDTH  = Math.max(MAX_WIDTH, DEFAULT_IMG_MAX_WIDTH);
+  IMG_MAX_HEIGHT = Math.max(MAX_HEIGHT, DEFAULT_IMG_MAX_HEIGHT);
   updateOptimizerLabel();
 }
 
 function updateOptimizerLabel() {
   const el = document.getElementById('optimizerResolutionInfo');
-  if (el) el.textContent = `📏 Max ${MAX_WIDTH}×${MAX_HEIGHT}px`;
+  if (el) el.textContent = `📏 Max ${IMG_MAX_WIDTH}×${IMG_MAX_HEIGHT}px`;
 }
 
 // Batch logging system for multiple files
@@ -2519,8 +2527,8 @@ async function processImage(data, imageState = 0, imagePath = '') {
         rotCtx.drawImage(img, 0, 0);
         rotCtx.setTransform(1, 0, 0, 1, 0, 0);
 
-        // Step 2: Scale to fit MAX_WIDTH x MAX_HEIGHT (if needed)
-        const fitsInScreen = rotW <= MAX_WIDTH && rotH <= MAX_HEIGHT;
+        // Step 2: Scale to fit IMG_MAX_WIDTH x IMG_MAX_HEIGHT (if needed)
+        const fitsInScreen = rotW <= IMG_MAX_WIDTH && rotH <= IMG_MAX_HEIGHT;
         
         if (fitsInScreen) {
           // Already fits after rotation - just apply grayscale
@@ -2532,8 +2540,8 @@ async function processImage(data, imageState = 0, imagePath = '') {
             meta: { origW, origH, origSize, wasSplit: false, rotated: true, finalW: rotW, finalH: rotH, finalSize: arrBuf.byteLength, imageState: 3 }
           });
         } else {
-          // Scale to fit MAX_WIDTH x MAX_HEIGHT
-          const scale = Math.min(MAX_WIDTH / rotW, MAX_HEIGHT / rotH);
+          // Scale to fit IMG_MAX_WIDTH x IMG_MAX_HEIGHT
+          const scale = Math.min(IMG_MAX_WIDTH / rotW, IMG_MAX_HEIGHT / rotH);
           const newW = Math.round(rotW * scale);
           const newH = Math.round(rotH * scale);
 
@@ -2560,8 +2568,8 @@ async function processImage(data, imageState = 0, imagePath = '') {
       // STATE 0: Normal processing (scale to fit, no split/rotation)
       // ========================================================================
       else {
-        // Normal processing: check if scaling is needed
-        const fitsInScreen = origW <= MAX_WIDTH && origH <= MAX_HEIGHT;
+        // Normal processing: check if scaling is needed (comfortable cap: IMG_MAX_WIDTH x IMG_MAX_HEIGHT)
+        const fitsInScreen = origW <= IMG_MAX_WIDTH && origH <= IMG_MAX_HEIGHT;
 
         if (fitsInScreen) {
           // Image already fits - just convert to JPEG with grayscale
@@ -2581,8 +2589,8 @@ async function processImage(data, imageState = 0, imagePath = '') {
             meta: { origW, origH, origSize, wasSplit: false, rotated: false, finalW: origW, finalH: origH, finalSize: arrBuf.byteLength, imageState: 0 }
           });
         } else {
-          // Scale to fit MAX_WIDTH x MAX_HEIGHT
-          const scale = Math.min(MAX_WIDTH / origW, MAX_HEIGHT / origH);
+          // Scale to fit IMG_MAX_WIDTH x IMG_MAX_HEIGHT
+          const scale = Math.min(IMG_MAX_WIDTH / origW, IMG_MAX_HEIGHT / origH);
           const newW = Math.round(origW * scale);
           const newH = Math.round(origH * scale);
 
