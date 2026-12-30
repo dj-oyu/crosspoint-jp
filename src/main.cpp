@@ -728,3 +728,12 @@ void loop() {
     }
   }
 }
+
+#ifdef CROSSPOINT_ESPIDF
+extern "C" void app_main(void) {
+  setup();
+  for (;;) {
+    loop();
+  }
+}
+#endif

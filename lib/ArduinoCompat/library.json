@@ -1,0 +1,11 @@
+{
+  "name": "ArduinoCompat",
+  "version": "0.1.0",
+  "description": "Minimal ESP-IDF-backed Arduino compatibility layer for Tier 6c (framework=espidf)",
+  "frameworks": "espidf",
+  "platforms": "espressif32",
+  "build": {
+    "includeDir": ".",
+    "srcFilter": ["+<ArduinoCompat.cpp>"]
+  }
+}
