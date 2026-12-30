@@ -26,6 +26,7 @@ FontManager& FontManager::getInstance() {
 }
 
 void FontManager::scanFonts() {
+  _fonts.clear();
   _fontCount = 0;
 
   HalFile dir = Storage.open(FONTS_DIR, O_RDONLY);
@@ -60,7 +61,7 @@ void FontManager::scanFonts() {
     }
 
     // Try to parse filename
-    FontInfo& info = _fonts[_fontCount];
+    FontInfo info = {};
     strncpy(info.filename, filename, sizeof(info.filename) - 1);
     info.filename[sizeof(info.filename) - 1] = '\0';
 
@@ -98,7 +99,8 @@ void FontManager::scanFonts() {
 
     HalSerial::printf("[FONT_MGR] Found font: %s (%dpt, %dx%d)\n", info.name, info.size, info.width, info.height);
 
-    _fontCount++;
+    _fonts.push_back(info);
+    _fontCount = static_cast<int>(_fonts.size());
   }
 
   dir.close();

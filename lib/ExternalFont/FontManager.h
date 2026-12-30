@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <vector>
 
 #include "ExternalFont.h"
 
@@ -118,23 +119,14 @@ class FontManager {
   void loadSettings();
 
  private:
-  FontManager() {
-    // Initialize font array
-    for (int i = 0; i < MAX_FONTS; i++) {
-      _fonts[i].filename[0] = '\0';
-      _fonts[i].name[0] = '\0';
-      _fonts[i].size = 0;
-      _fonts[i].width = 0;
-      _fonts[i].height = 0;
-    }
-  }
+  FontManager() = default;
 
   static constexpr int MAX_FONTS = 16;
   static constexpr const char* FONTS_DIR = "/fonts";
   static constexpr const char* SETTINGS_FILE = "/.crosspoint/font_settings.bin";
   static constexpr uint8_t SETTINGS_VERSION = 2;  // Bumped for UI font support
 
-  FontInfo _fonts[MAX_FONTS];
+  std::vector<FontInfo> _fonts;
   int _fontCount = 0;
   int _selectedIndex = -1;    // -1 = built-in font (reader)
   int _selectedUiIndex = -1;  // -1 = fallback to reader font

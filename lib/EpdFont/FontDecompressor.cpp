@@ -1,7 +1,10 @@
 #include "FontDecompressor.h"
 
 #include <HalSys.h>
+#include <InflateReader.h>
 #include <Logging.h>
+
+#include <memory>
 #include <Utf8.h>
 
 #include <cstdint>
@@ -64,9 +67,15 @@ bool FontDecompressor::decompressGroup(const EpdFontData* fontData, uint16_t gro
   const EpdFontGroup& group = fontData->groups[groupIndex];
 
   const uint32_t tDecomp = halMillis();
-  inflateReader.init(false);
-  inflateReader.setSource(&fontData->bitmap[group.compressedOffset], group.compressedSize);
-  if (!inflateReader.read(outBuf, outSize)) {
+  std::unique_ptr<InflateReader> reader(new (std::nothrow) InflateReader());
+  if (!reader) {
+    stats.decompressTimeMs += halMillis() - tDecomp;
+    LOG_ERR("FDC", "OOM allocating InflateReader for group %u", groupIndex);
+    return false;
+  }
+  reader->init(false);
+  reader->setSource(&fontData->bitmap[group.compressedOffset], group.compressedSize);
+  if (!reader->read(outBuf, outSize)) {
     stats.decompressTimeMs += halMillis() - tDecomp;
     LOG_ERR("FDC", "Decompression failed for group %u", groupIndex);
     return false;
