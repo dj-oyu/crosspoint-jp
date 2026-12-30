@@ -1419,7 +1419,25 @@ void GfxRenderer::fillPolygon(const int* xPoints, const int* yPoints, int numPoi
 // For performance measurement (using static to allow "const" methods)
 static unsigned long start_ms = 0;
 
+void GfxRenderer::releaseFrameBuffer() const {
+  if (!frameBuffer) return;  // already released
+  freeBwBufferChunks();      // a stored BW stash would dangle over the freed buffer
+  display.releaseFrameBuffer();
+  frameBuffer = nullptr;
+}
+
+bool GfxRenderer::reacquireFrameBuffer() const {
+  if (frameBuffer) return true;  // already present; don't re-alloc/clear the live frame
+  if (!display.reacquireFrameBuffer()) {
+    frameBuffer = nullptr;
+    return false;
+  }
+  frameBuffer = display.getFrameBuffer();
+  return frameBuffer != nullptr;
+}
+
 void GfxRenderer::clearScreen(const uint8_t color) const {
+  if (!frameBuffer && !reacquireFrameBuffer()) return;  // self-heal a released buffer; bail if still null
   start_ms = millis();
   // Dark mode: invert the default white (0xFF) background to black (0x00).
   // Grayscale prep passes clearScreen(0x00) and is not affected.
@@ -2449,7 +2467,7 @@ void GfxRenderer::displayGrayBuffer(const bool turnOffScreen, const bool darkMod
   display.displayGrayBuffer(turnOffScreen);
 }
 
-void GfxRenderer::freeBwBufferChunks() {
+void GfxRenderer::freeBwBufferChunks() const {
   if (bwArenaBuffer) {
     bwArenaBuffer = nullptr;
     globalScratchArena().rewind(bwArenaMark);

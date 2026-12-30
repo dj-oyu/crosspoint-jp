@@ -46,6 +46,15 @@ class HalDisplay {
   // Access to frame buffer
   uint8_t* getFrameBuffer() const;
 
+  // Temporarily release the framebuffer(s) to the heap (~48 KB) while the
+  // panel retains the last displayed image; no drawing/display calls are
+  // valid until reacquireFrameBuffer(). No-op if already released.
+  void releaseFrameBuffer();
+  // Reallocate the framebuffer(s) after releaseFrameBuffer() (back white).
+  // Returns false if the heap cannot supply the buffers. Safe no-op returning
+  // true when the framebuffer is already allocated (does not clear it).
+  bool reacquireFrameBuffer();
+
   // X3 grayscale preconditioning (OEM "AA-pre-BW(mid)" settle pass), windowed
   // to the gray region in physical panel coordinates (no-arg = full frame).
   // Call after the BW base frame is displayed and before the grayscale planes

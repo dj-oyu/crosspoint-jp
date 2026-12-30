@@ -60,6 +60,9 @@ void CrossPointWebServerActivity::onEnter() {
 }
 
 void CrossPointWebServerActivity::onExit() {
+  // Always restore the framebuffer before teardown, even if render() never
+  // got to release it (e.g. exit from a subactivity path).
+  renderer.reacquireFrameBuffer();
   Activity::onExit();
 
   LOG_DBG("WEBACT", "Free heap at onExit start: %d bytes", ESP.getFreeHeap());
@@ -344,6 +347,9 @@ void CrossPointWebServerActivity::loop() {
 }
 
 void CrossPointWebServerActivity::render(RenderLock&&) {
+  // The framebuffer may have been released after the last static render
+  // (see below); restore it before any drawing. clearScreen() also self-heals.
+  renderer.reacquireFrameBuffer();
   // Only render our own UI when server is running
   // Subactivities handle their own rendering
   if (state == WebServerActivityState::SERVER_RUNNING || state == WebServerActivityState::AP_STARTING) {
@@ -368,6 +374,14 @@ void CrossPointWebServerActivity::render(RenderLock&&) {
                         text);
     }
     renderer.displayBuffer();
+    if (state == WebServerActivityState::SERVER_RUNNING) {
+      // The static server-running screen is now on the panel (retained with
+      // zero power); hand the ~48 KB framebuffer back to Wi-Fi/HTTP/TLS.
+      // Restored at the top of the next render() and unconditionally in onExit().
+      renderer.releaseFrameBuffer();
+      LOG_DBG("WEBACT", "Framebuffer released; free heap: %d bytes, max alloc heap: %d bytes", ESP.getFreeHeap(),
+              ESP.getMaxAllocHeap());
+    }
   }
 }
 
