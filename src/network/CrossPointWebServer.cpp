@@ -12,6 +12,13 @@
 #include <ScratchArena.h>
 #include <WiFi.h>
 #include <esp_task_wdt.h>
+#include <esp_err.h>
+#include <esp_http_server.h>
+#include <freertos/semphr.h>
+#include <sys/socket.h>
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <cctype>
@@ -20,6 +27,7 @@
 #include <map>
 
 #include "CrossPointSettings.h"
+#include "WsUploadProtocol.h"
 #include "EmptyDirCleanup.h"
 #include "FontInstaller.h"
 #include "SdCardFontGlobals.h"
@@ -44,7 +52,7 @@ constexpr size_t HIDDEN_ITEMS_COUNT = sizeof(HIDDEN_ITEMS) / sizeof(HIDDEN_ITEMS
 constexpr uint16_t UDP_PORTS[] = {54982, 48123, 39001, 44044, 59678};
 constexpr uint16_t LOCAL_UDP_PORT = 8134;
 
-// Static pointer for WebSocket callback (WebSocketsServer requires C-style callback)
+// Static pointer for httpd WS callbacks (user_ctx also carries it)
 CrossPointWebServer* wsInstance = nullptr;
 
 // WebSocket upload state
@@ -55,11 +63,15 @@ size_t wsUploadSize = 0;
 size_t wsUploadReceived = 0;
 unsigned long wsUploadStartTime = 0;
 bool wsUploadInProgress = false;
-uint8_t wsUploadClientNum = 255;  // 255 = no active upload client
+int wsUploadClientFd = -1;  // -1 = no active upload client
+SemaphoreHandle_t arenaMutex = nullptr;
 size_t wsLastProgressSent = 0;
 String wsLastCompleteName;
 size_t wsLastCompleteSize = 0;
 unsigned long wsLastCompleteAt = 0;
+
+void takeArenaMutex() { if (arenaMutex) xSemaphoreTake(arenaMutex, portMAX_DELAY); }
+void giveArenaMutex() { if (arenaMutex) xSemaphoreGive(arenaMutex); }
 
 // 32 KB SD upload write-coalescing buffers, borrowed from the 48 KB
 // frameBuffer0-backed globalScratchArena() while SERVER_RUNNING. The
@@ -76,30 +88,36 @@ size_t wsArenaMark = kNoArenaMark;
 size_t httpArenaMark = kNoArenaMark;
 
 bool acquireUploadArenaBuffer(BufferedFileWriter& writer, size_t& mark, bool requireEmpty) {
+  takeArenaMutex();
   mark = globalScratchArena().mark();
   if (!globalScratchArena().isInitialized() ||
       (requireEmpty && globalScratchArena().used() != 0) ||
       globalScratchArena().remaining() < UPLOAD_ARENA_BUFFER_SIZE) {
     mark = kNoArenaMark;
     writer.reset();
+    giveArenaMutex();
     return false;
   }
   uint8_t* ptr = static_cast<uint8_t*>(globalScratchArena().alloc(UPLOAD_ARENA_BUFFER_SIZE, 1));
   if (!ptr) {
     mark = kNoArenaMark;
     writer.reset();
+    giveArenaMutex();
     return false;
   }
   writer.attach(ptr, UPLOAD_ARENA_BUFFER_SIZE);
+  giveArenaMutex();
   return true;
 }
 
 void releaseUploadArenaBuffer(BufferedFileWriter& writer, size_t& mark) {
+  takeArenaMutex();
   writer.reset();
   if (mark != kNoArenaMark) {
     globalScratchArena().rewind(mark);
     mark = kNoArenaMark;
   }
+  giveArenaMutex();
 }
 
 // Helper function to clear epub cache after upload
@@ -354,16 +372,54 @@ void CrossPointWebServer::begin() {
 
   server->begin();
 
-  // Start WebSocket server for fast binary uploads
-  LOG_DBG("WEB", "Starting WebSocket server on port %d...", wsPort);
-  wsServer.reset(new WebSocketsServer(wsPort));
-  wsInstance = const_cast<CrossPointWebServer*>(this);
-  wsServer->begin();
-  wsServer->onEvent(wsEventCallback);
-  LOG_DBG("WEB", "WebSocket server started");
+  if (!arenaMutex) {
+    arenaMutex = xSemaphoreCreateMutex();
+  }
 
-  udpActive = udp.begin(LOCAL_UDP_PORT);
-  LOG_DBG("WEB", "Discovery UDP %s on port %d", udpActive ? "enabled" : "failed", LOCAL_UDP_PORT);
+  // Start WebSocket server for fast binary uploads (esp_http_server)
+  LOG_DBG("WEB", "Starting WebSocket server on port %d...", wsPort);
+  wsInstance = const_cast<CrossPointWebServer*>(this);
+  httpd_config_t wsConfig = HTTPD_DEFAULT_CONFIG();
+  wsConfig.server_port = wsPort;
+  wsConfig.ctrl_port = 32769;
+  wsConfig.stack_size = 6144;
+  wsConfig.max_open_sockets = 4;
+  wsConfig.lru_purge_enable = true;
+  wsConfig.close_fn = wsCloseCallback;
+  if (httpd_start(&wsServer, &wsConfig) == ESP_OK && wsServer) {
+    httpd_uri_t wsUri{};
+    wsUri.uri = "/";
+    wsUri.method = HTTP_GET;
+    wsUri.handler = wsHandlerCallback;
+    wsUri.user_ctx = this;
+    wsUri.is_websocket = true;
+    if (httpd_register_uri_handler(wsServer, &wsUri) == ESP_OK) {
+      LOG_DBG("WEB", "WebSocket server started");
+    } else {
+      LOG_ERR("WEB", "Failed to register WebSocket URI handler");
+      httpd_stop(wsServer);
+      wsServer = nullptr;
+    }
+  } else {
+    LOG_ERR("WEB", "Failed to start WebSocket server");
+    wsServer = nullptr;
+  }
+
+  udpSock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+  if (udpSock >= 0) {
+    int opt = 1;
+    setsockopt(udpSock, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+    fcntl(udpSock, F_SETFL, O_NONBLOCK);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = INADDR_ANY;
+    addr.sin_port = htons(LOCAL_UDP_PORT);
+    if (bind(udpSock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
+      close(udpSock);
+      udpSock = -1;
+    }
+  }
+  LOG_DBG("WEB", "Discovery UDP %s on port %d", udpSock >= 0 ? "enabled" : "failed", LOCAL_UDP_PORT);
 
   running = true;
 
@@ -387,7 +443,7 @@ void CrossPointWebServer::abortWsUpload(const char* tag) {
     LOG_DBG(tag, "Failed to delete incomplete upload: %s", filePath.c_str());
   }
   wsUploadInProgress = false;
-  wsUploadClientNum = 255;
+  wsUploadClientFd = -1;
   wsLastProgressSent = 0;
 }
 
@@ -402,6 +458,16 @@ void CrossPointWebServer::stop() {
 
   LOG_DBG("WEB", "[MEM] Free heap before stop: %d bytes", ESP.getFreeHeap());
 
+  // Stop the WebSocket server first so the httpd task has fully exited
+  // before any arena release / upload abort below touches shared state.
+  if (wsServer) {
+    LOG_DBG("WEB", "Stopping WebSocket server...");
+    httpd_stop(wsServer);
+    wsServer = nullptr;
+    wsInstance = nullptr;
+    LOG_DBG("WEB", "WebSocket server stopped");
+  }
+
   // Close any in-progress WebSocket upload and remove partial file
   if (wsUploadInProgress && wsUploadFile) {
     abortWsUpload("WEB");
@@ -412,18 +478,14 @@ void CrossPointWebServer::stop() {
   releaseUploadArenaBuffer(httpUploadWriter, httpArenaMark);
   releaseUploadArenaBuffer(wsUploadWriter, wsArenaMark);
 
-  // Stop WebSocket server
-  if (wsServer) {
-    LOG_DBG("WEB", "Stopping WebSocket server...");
-    wsServer->close();
-    wsServer.reset();
-    wsInstance = nullptr;
-    LOG_DBG("WEB", "WebSocket server stopped");
+  if (udpSock >= 0) {
+    close(udpSock);
+    udpSock = -1;
   }
 
-  if (udpActive) {
-    udp.stop();
-    udpActive = false;
+  if (arenaMutex) {
+    vSemaphoreDelete(arenaMutex);
+    arenaMutex = nullptr;
   }
 
   // Brief delay to allow any in-flight handleClient() calls to complete
@@ -466,29 +528,21 @@ void CrossPointWebServer::handleClient() {
 
   server->handleClient();
 
-  // Handle WebSocket events
-  if (wsServer) {
-    wsServer->loop();
-  }
-
-  // Respond to discovery broadcasts
-  if (udpActive) {
-    int packetSize = udp.parsePacket();
-    if (packetSize > 0) {
-      char buffer[16];
-      int len = udp.read(buffer, sizeof(buffer) - 1);
-      if (len > 0) {
-        buffer[len] = '\0';
-        if (strcmp(buffer, "hello") == 0) {
-          String hostname = WiFi.getHostname();
-          if (hostname.isEmpty()) {
-            hostname = "crosspoint";
-          }
-          String message = "crosspoint (on " + hostname + ");" + String(wsPort);
-          udp.beginPacket(udp.remoteIP(), udp.remotePort());
-          udp.write(reinterpret_cast<const uint8_t*>(message.c_str()), message.length());
-          udp.endPacket();
+  // Respond to discovery broadcasts (non-blocking BSD UDP socket)
+  if (udpSock >= 0) {
+    char buffer[16];
+    sockaddr_in remote{};
+    socklen_t remoteLen = sizeof(remote);
+    int len = recvfrom(udpSock, buffer, sizeof(buffer) - 1, 0, reinterpret_cast<sockaddr*>(&remote), &remoteLen);
+    if (len > 0) {
+      buffer[len] = '\0';
+      if (strcmp(buffer, "hello") == 0) {
+        String hostname = WiFi.getHostname();
+        if (hostname.isEmpty()) {
+          hostname = "crosspoint";
         }
+        String message = "crosspoint (on " + hostname + ");" + String(wsPort);
+        sendto(udpSock, message.c_str(), message.length(), 0, reinterpret_cast<sockaddr*>(&remote), remoteLen);
       }
     }
   }
@@ -1258,6 +1312,14 @@ void CrossPointWebServer::handleSettingsPage() const {
 }
 
 void CrossPointWebServer::handleGetSettings() const {
+  // Guard the arena against concurrent WS (httpd task) acquire/release.
+  // The lock guard is declared before the Scope so the Scope is rewound
+  // before the mutex is released.
+  struct ArenaLockGuard {
+    explicit ArenaLockGuard(SemaphoreHandle_t m) : mutex(m) { if (mutex) xSemaphoreTake(mutex, portMAX_DELAY); }
+    ~ArenaLockGuard() { if (mutex) xSemaphoreGive(mutex); }
+    SemaphoreHandle_t mutex;
+  } lockGuard(arenaMutex);
   ScratchArena::Scope scope(globalScratchArena());
   const auto& settings = getSettingsList();
 
@@ -1591,213 +1653,210 @@ void CrossPointWebServer::handlePostSettings() {
   server->send(200, "text/plain", String("Applied ") + String(applied) + " setting(s)");
 }
 
-// WebSocket callback trampoline
-void CrossPointWebServer::wsEventCallback(uint8_t num, WStype_t type, uint8_t* payload, size_t length) {
-  if (wsInstance) {
-    wsInstance->onWebSocketEvent(num, type, payload, length);
-  }
+void CrossPointWebServer::sendWsText(httpd_req_t* req, const char* msg) {
+  httpd_ws_frame_t pkt{};
+  pkt.payload = const_cast<uint8_t*>(reinterpret_cast<const uint8_t*>(msg));
+  pkt.len = std::strlen(msg);
+  pkt.type = HTTPD_WS_TYPE_TEXT;
+  (void)httpd_ws_send_frame(req, &pkt);
 }
 
-// WebSocket event handler for fast binary uploads
+void CrossPointWebServer::wsCloseCallback(httpd_handle_t /*hd*/, int sockfd) {
+  if (wsInstance && sockfd == wsUploadClientFd && wsUploadInProgress && wsUploadFile) {
+    wsInstance->abortWsUpload("WS");
+  }
+  // ESP-IDF replaces its default close when close_fn is set, so always
+  // close the socket ourselves.
+  close(sockfd);
+}
+
+// WebSocket handler for fast binary uploads (esp_http_server).
 // Protocol:
 //   1. Client sends TEXT message: "START:<filename>:<size>:<path>"
 //   2. Client sends BINARY messages with file data chunks
 //   3. Server sends TEXT "PROGRESS:<received>:<total>" after each chunk
 //   4. Server sends TEXT "DONE" or "ERROR:<message>" when complete
-void CrossPointWebServer::onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) {
-  switch (type) {
-    case WStype_DISCONNECTED:
-      LOG_DBG("WS", "Client %u disconnected", num);
-      // Only clean up if this is the client that owns the active upload.
-      // A new client may have already started a fresh upload before this
-      // DISCONNECTED event fires (race condition on quick cancel + retry).
-      if (num == wsUploadClientNum && wsUploadInProgress && wsUploadFile) {
-        abortWsUpload("WS");
-      }
-      break;
-
-    case WStype_CONNECTED: {
-      LOG_DBG("WS", "Client %u connected", num);
-      break;
-    }
-
-    case WStype_TEXT: {
-      // Parse control messages
-      String msg = String((char*)payload);
-      LOG_DBG("WS", "Text from client %u: %s", num, msg.c_str());
-
-      if (msg.startsWith("START:")) {
-        // Reject any START while an upload is already active to prevent
-        // leaking the open wsUploadFile handle (owning client re-START included)
-        if (wsUploadInProgress) {
-          wsServer->sendTXT(num, "ERROR:Upload already in progress");
-          break;
-        }
-
-        // Parse: START:<filename>:<size>:<path>
-        int firstColon = msg.indexOf(':', 6);
-        int secondColon = msg.indexOf(':', firstColon + 1);
-
-        if (firstColon > 0 && secondColon > 0) {
-          wsUploadFileName = msg.substring(6, firstColon);
-          String sizeToken = msg.substring(firstColon + 1, secondColon);
-          bool sizeValid = sizeToken.length() > 0;
-          int digitStart = (sizeValid && sizeToken[0] == '+') ? 1 : 0;
-          if (digitStart > 0 && sizeToken.length() < 2) sizeValid = false;
-          for (int i = digitStart; i < (int)sizeToken.length() && sizeValid; i++) {
-            if (!isdigit((unsigned char)sizeToken[i])) sizeValid = false;
-          }
-          if (!sizeValid) {
-            LOG_DBG("WS", "START rejected: invalid size token '%s'", sizeToken.c_str());
-            wsServer->sendTXT(num, "ERROR:Invalid START format");
-            return;
-          }
-          wsUploadSize = sizeToken.toInt();
-          wsUploadPath = msg.substring(secondColon + 1);
-          wsUploadReceived = 0;
-          wsLastProgressSent = 0;
-          wsUploadStartTime = millis();
-
-          // Ensure path is valid
-          if (!wsUploadPath.startsWith("/")) wsUploadPath = "/" + wsUploadPath;
-          if (wsUploadPath.length() > 1 && wsUploadPath.endsWith("/")) {
-            wsUploadPath = wsUploadPath.substring(0, wsUploadPath.length() - 1);
-          }
-
-          // Build file path
-          String filePath = wsUploadPath;
-          if (!filePath.endsWith("/")) filePath += "/";
-          filePath += wsUploadFileName;
-
-          LOG_DBG("WS", "Starting upload: %s (%d bytes) to %s", wsUploadFileName.c_str(), wsUploadSize,
-                  filePath.c_str());
-
-          // Ensure parent directory exists (needed for font uploads to /.crosspoint/fonts/<family>/)
-          esp_task_wdt_reset();
-          if (!Storage.exists(wsUploadPath.c_str())) {
-            Storage.mkdir(wsUploadPath.c_str());
-          }
-
-          // Check if file exists and remove it
-          esp_task_wdt_reset();
-          if (Storage.exists(filePath.c_str())) {
-            Storage.remove(filePath.c_str());
-          }
-
-          // Open file for writing
-          esp_task_wdt_reset();
-          if (!Storage.openFileForWrite("WS", filePath, wsUploadFile)) {
-            wsServer->sendTXT(num, "ERROR:Failed to create file");
-            wsUploadInProgress = false;
-            wsUploadClientNum = 255;
-            return;
-          }
-          esp_task_wdt_reset();
-
-          // Zero-byte upload: complete immediately without waiting for BIN frames
-          if (wsUploadSize == 0) {
-            wsUploadFile.close();
-            wsLastCompleteName = wsUploadFileName;
-            wsLastCompleteSize = 0;
-            wsLastCompleteAt = millis();
-            LOG_DBG("WS", "Zero-byte upload complete: %s", filePath.c_str());
-            clearEpubCacheIfNeeded(filePath);
-            wsServer->sendTXT(num, "DONE");
-            wsLastProgressSent = 0;
-            break;
-          }
-
-          // Borrow a 32 KB coalescing buffer from globalScratchArena()
-          // for this upload (unbuffered fallback if < 32 KB remains).
-          // The remaining ~15 KB stays available for handleGetSettings().
-          releaseUploadArenaBuffer(wsUploadWriter, wsArenaMark);
-          acquireUploadArenaBuffer(wsUploadWriter, wsArenaMark, /*requireEmpty=*/false);
-
-          wsUploadClientNum = num;
-          wsUploadInProgress = true;
-          wsServer->sendTXT(num, "READY");
-        } else {
-          wsServer->sendTXT(num, "ERROR:Invalid START format");
-        }
-      }
-      break;
-    }
-
-    case WStype_BIN: {
-      if (!wsUploadInProgress || !wsUploadFile || num != wsUploadClientNum) {
-        wsServer->sendTXT(num, "ERROR:No upload in progress");
-        return;
-      }
-
-      // Write binary data directly to file
-      size_t remaining = wsUploadSize - wsUploadReceived;
-      if (length > remaining) {
-        abortWsUpload("WS");
-        wsServer->sendTXT(num, "ERROR:Upload overflow");
-        return;
-      }
-      auto flushFn = [](const uint8_t* data, size_t len) -> size_t { return wsUploadFile.write(data, len); };
-      esp_task_wdt_reset();
-      const bool ok = wsUploadWriter.write(payload, length, flushFn);
-      esp_task_wdt_reset();
-
-      if (!ok) {
-        abortWsUpload("WS");
-        wsServer->sendTXT(num, "ERROR:Write failed - disk full?");
-        return;
-      }
-
-      wsUploadReceived += length;
-
-      // Send progress update (every 64KB or at end)
-      if (wsUploadReceived - wsLastProgressSent >= 65536 || wsUploadReceived >= wsUploadSize) {
-        String progress = "PROGRESS:" + String(wsUploadReceived) + ":" + String(wsUploadSize);
-        wsServer->sendTXT(num, progress);
-        wsLastProgressSent = wsUploadReceived;
-      }
-
-      // Check if upload complete
-      if (wsUploadReceived >= wsUploadSize) {
-        // Flush any remaining buffered bytes before closing, then
-        // rewind the arena mark so the 32 KB buffer is returned.
-        esp_task_wdt_reset();
-        const bool flushOk = wsUploadWriter.flush(flushFn);
-        esp_task_wdt_reset();
-        if (!flushOk) {
-          abortWsUpload("WS");
-          wsServer->sendTXT(num, "ERROR:Write failed - disk full?");
-          return;
-        }
-        releaseUploadArenaBuffer(wsUploadWriter, wsArenaMark);
-        wsUploadFile.close();
-        wsUploadInProgress = false;
-        wsUploadClientNum = 255;
-
-        wsLastCompleteName = wsUploadFileName;
-        wsLastCompleteSize = wsUploadSize;
-        wsLastCompleteAt = millis();
-
-        unsigned long elapsed = millis() - wsUploadStartTime;
-        float kbps = (elapsed > 0) ? (wsUploadSize / 1024.0) / (elapsed / 1000.0) : 0;
-
-        LOG_DBG("WS", "Upload complete: %s (%d bytes in %lu ms, %.1f KB/s)", wsUploadFileName.c_str(), wsUploadSize,
-                elapsed, kbps);
-
-        // Clear epub cache to prevent stale metadata issues when overwriting files
-        String filePath = wsUploadPath;
-        if (!filePath.endsWith("/")) filePath += "/";
-        filePath += wsUploadFileName;
-        clearEpubCacheIfNeeded(filePath);
-
-        wsServer->sendTXT(num, "DONE");
-        wsLastProgressSent = 0;
-      }
-      break;
-    }
-
-    default:
-      break;
+esp_err_t CrossPointWebServer::wsHandlerCallback(httpd_req_t* req) {
+  if (req->method == HTTP_GET) {
+    // WebSocket handshake: nothing to do, httpd upgrades the connection.
+    return ESP_OK;
   }
+  if (!wsInstance) {
+    return ESP_ERR_INVALID_ARG;
+  }
+
+  httpd_ws_frame_t wsPkt{};
+  esp_err_t err = httpd_ws_recv_frame(req, &wsPkt, 0);
+  if (err != ESP_OK) {
+    return err;
+  }
+  constexpr size_t kMaxWsFrame = 16384;
+  if (wsPkt.len > kMaxWsFrame) {
+    return ESP_ERR_INVALID_SIZE;
+  }
+
+  // Heap-allocate the payload: the httpd task stack is only 6 KB.
+  auto payload = makeUniqueNoThrow<uint8_t[]>(wsPkt.len + 1);
+  if (!payload) {
+    return ESP_ERR_NO_MEM;
+  }
+  wsPkt.payload = payload.get();
+  err = httpd_ws_recv_frame(req, &wsPkt, wsPkt.len);
+  if (err != ESP_OK) {
+    return err;
+  }
+  if (wsPkt.type == HTTPD_WS_TYPE_TEXT) {
+    payload[wsPkt.len] = '\0';
+  }
+  const int clientFd = httpd_req_to_sockfd(req);
+
+  if (wsPkt.type == HTTPD_WS_TYPE_TEXT) {
+    const std::string_view msg(reinterpret_cast<const char*>(payload.get()), wsPkt.len);
+    LOG_DBG("WS", "Text: %.*s", static_cast<int>(msg.size()), msg.data());
+
+    if (msg.starts_with("START:")) {
+      // Reject any START while an upload is already active to prevent
+      // leaking the open wsUploadFile handle (owning client re-START included)
+      if (wsUploadInProgress) {
+        sendWsText(req, "ERROR:Upload already in progress");
+        return ESP_OK;
+      }
+
+      const auto parsed = WsUploadProtocol::parseStart(msg);
+      if (!parsed.valid) {
+        LOG_DBG("WS", "START rejected: invalid format '%.*s'", static_cast<int>(msg.size()), msg.data());
+        sendWsText(req, "ERROR:Invalid START format");
+        return ESP_OK;
+      }
+
+      wsUploadFileName = parsed.filename.c_str();
+      wsUploadSize = parsed.size;
+      wsUploadPath = parsed.path.c_str();
+      wsUploadReceived = 0;
+      wsLastProgressSent = 0;
+      wsUploadStartTime = millis();
+
+      // Build file path
+      String filePath = wsUploadPath;
+      if (!filePath.endsWith("/")) filePath += "/";
+      filePath += wsUploadFileName;
+
+      LOG_DBG("WS", "Starting upload: %s (%d bytes) to %s", wsUploadFileName.c_str(), static_cast<int>(wsUploadSize),
+              filePath.c_str());
+
+      // Ensure parent directory exists (needed for font uploads to /.crosspoint/fonts/<family>/)
+      if (!Storage.exists(wsUploadPath.c_str())) {
+        Storage.mkdir(wsUploadPath.c_str());
+      }
+
+      // Check if file exists and remove it
+      if (Storage.exists(filePath.c_str())) {
+        Storage.remove(filePath.c_str());
+      }
+
+      // Open file for writing
+      if (!Storage.openFileForWrite("WS", filePath, wsUploadFile)) {
+        sendWsText(req, "ERROR:Failed to create file");
+        wsUploadInProgress = false;
+        wsUploadClientFd = -1;
+        return ESP_OK;
+      }
+
+      // Zero-byte upload: complete immediately without waiting for BIN frames
+      if (wsUploadSize == 0) {
+        wsUploadFile.close();
+        wsLastCompleteName = wsUploadFileName;
+        wsLastCompleteSize = 0;
+        wsLastCompleteAt = millis();
+        LOG_DBG("WS", "Zero-byte upload complete: %s", filePath.c_str());
+        clearEpubCacheIfNeeded(filePath);
+        sendWsText(req, "DONE");
+        wsLastProgressSent = 0;
+        return ESP_OK;
+      }
+
+      // Borrow a 32 KB coalescing buffer from globalScratchArena()
+      // for this upload (unbuffered fallback if < 32 KB remains).
+      // The remaining ~15 KB stays available for handleGetSettings().
+      releaseUploadArenaBuffer(wsUploadWriter, wsArenaMark);
+      acquireUploadArenaBuffer(wsUploadWriter, wsArenaMark, /*requireEmpty=*/false);
+
+      wsUploadClientFd = clientFd;
+      wsUploadInProgress = true;
+      sendWsText(req, "READY");
+    }
+    return ESP_OK;
+  }
+
+  if (wsPkt.type == HTTPD_WS_TYPE_BINARY) {
+    if (!wsUploadInProgress || !wsUploadFile || clientFd != wsUploadClientFd) {
+      sendWsText(req, "ERROR:No upload in progress");
+      return ESP_OK;
+    }
+
+    // Write binary data directly to file
+    size_t remaining = wsUploadSize - wsUploadReceived;
+    if (wsPkt.len > remaining) {
+      wsInstance->abortWsUpload("WS");
+      sendWsText(req, "ERROR:Upload overflow");
+      return ESP_OK;
+    }
+    auto flushFn = [](const uint8_t* data, size_t len) -> size_t { return wsUploadFile.write(data, len); };
+    const bool ok = wsUploadWriter.write(payload.get(), wsPkt.len, flushFn);
+
+    if (!ok) {
+      wsInstance->abortWsUpload("WS");
+      sendWsText(req, "ERROR:Write failed - disk full?");
+      return ESP_OK;
+    }
+
+    wsUploadReceived += wsPkt.len;
+
+    // Send progress update (every 64KB or at end)
+    if (wsUploadReceived - wsLastProgressSent >= 65536 || wsUploadReceived >= wsUploadSize) {
+      String progress = "PROGRESS:" + String(wsUploadReceived) + ":" + String(wsUploadSize);
+      sendWsText(req, progress.c_str());
+      wsLastProgressSent = wsUploadReceived;
+    }
+
+    // Check if upload complete
+    if (wsUploadReceived >= wsUploadSize) {
+      // Flush any remaining buffered bytes before closing, then
+      // rewind the arena mark so the 32 KB buffer is returned.
+      const bool flushOk = wsUploadWriter.flush(flushFn);
+      if (!flushOk) {
+        wsInstance->abortWsUpload("WS");
+        sendWsText(req, "ERROR:Write failed - disk full?");
+        return ESP_OK;
+      }
+      releaseUploadArenaBuffer(wsUploadWriter, wsArenaMark);
+      wsUploadFile.close();
+      wsUploadInProgress = false;
+      wsUploadClientFd = -1;
+
+      wsLastCompleteName = wsUploadFileName;
+      wsLastCompleteSize = wsUploadSize;
+      wsLastCompleteAt = millis();
+
+      unsigned long elapsed = millis() - wsUploadStartTime;
+      float kbps = (elapsed > 0) ? (wsUploadSize / 1024.0) / (elapsed / 1000.0) : 0;
+
+      LOG_DBG("WS", "Upload complete: %s (%d bytes in %lu ms, %.1f KB/s)", wsUploadFileName.c_str(),
+              static_cast<int>(wsUploadSize), elapsed, kbps);
+
+      // Clear epub cache to prevent stale metadata issues when overwriting files
+      String filePath = wsUploadPath;
+      if (!filePath.endsWith("/")) filePath += "/";
+      filePath += wsUploadFileName;
+      clearEpubCacheIfNeeded(filePath);
+
+      sendWsText(req, "DONE");
+      wsLastProgressSent = 0;
+    }
+    return ESP_OK;
+  }
+
+  return ESP_OK;
 }
 
 // --- Font management handlers ---
