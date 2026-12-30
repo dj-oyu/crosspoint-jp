@@ -1,12 +1,13 @@
 #include "CssParser.h"
 
-#include <Arduino.h>
 #include <HalSys.h>
 #include <Logging.h>
 
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cstddef>
+#include <cstdint>
 #include <string_view>
 
 #include "CssSelectorUsage.h"

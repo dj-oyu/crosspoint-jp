@@ -1,6 +1,5 @@
 #include "SdFirmwareUpdateActivity.h"
 
-#include <Arduino.h>
 #include <HalSys.h>
 #include <GfxRenderer.h>
 #include <HalStorage.h>
@@ -9,6 +8,8 @@
 #include <esp_ota_ops.h>
 
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
 
 #include "MappedInputManager.h"

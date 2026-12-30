@@ -1,11 +1,12 @@
 #include "FontDecompressor.h"
 
-#include <Arduino.h>
 #include <HalSys.h>
 #include <Logging.h>
 #include <Utf8.h>
 
+#include <cstdint>
 #include <cstdlib>
+#include <cstring>
 
 FontDecompressor::~FontDecompressor() { deinit(); }
 

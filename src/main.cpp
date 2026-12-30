@@ -714,8 +714,8 @@ void loop() {
   // Add delay at the end of the loop to prevent tight spinning
   // When an activity requests skip loop delay (e.g., webserver running), use yield() for faster response
   // Otherwise, use longer delay to save power
-  if (activityManager.skipLoopDelay()) {
-    powerManager.setPowerSaving(false);  // Make sure we're at full performance when skipLoopDelay is requested
+  if (activityManager.skipLoopDelay() || gpio.wasAnyPressed() || gpio.wasAnyReleased()) {
+    powerManager.setPowerSaving(false);  // Stay responsive during active input/rendering
     yield();                             // Give FreeRTOS a chance to run tasks, but return immediately
   } else {
     if (halMillis() - lastActivityTime >= HalPowerManager::IDLE_POWER_SAVING_MS) {

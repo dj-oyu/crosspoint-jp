@@ -1,6 +1,5 @@
 #include "FirmwareFlasher.h"
 
-#include <Arduino.h>
 #include <HalSys.h>
 #include <HalStorage.h>
 #include <Logging.h>
@@ -10,6 +9,8 @@
 #include <spi_flash_mmap.h>
 
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <memory>
 
