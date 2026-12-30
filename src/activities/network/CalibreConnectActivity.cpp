@@ -1,9 +1,9 @@
 #include "CalibreConnectActivity.h"
 
-#include <ESPmDNS.h>
+#include <mdns.h>
 #include <GfxRenderer.h>
 #include <I18n.h>
-#include <WiFi.h>
+#include <EspWifi.h>
 #include <esp_task_wdt.h>
 
 #include "MappedInputManager.h"
@@ -31,7 +31,7 @@ void CalibreConnectActivity::onEnter() {
   lastProcessedCompleteAt = 0;
   exitRequested = false;
 
-  if (WiFi.status() != WL_CONNECTED) {
+  if (EspWifi.status() != WL_CONNECTED) {
     startActivityForResult(std::make_unique<WifiSelectionActivity>(renderer, mappedInput),
                            [this](const ActivityResult& result) {
                              if (!result.isCancelled) {
@@ -42,8 +42,8 @@ void CalibreConnectActivity::onEnter() {
                              onWifiSelectionComplete(!result.isCancelled);
                            });
   } else {
-    connectedIP = WiFi.localIP().toString().c_str();
-    connectedSSID = WiFi.SSID().c_str();
+    connectedIP = EspWifi.localIP().toString().c_str();
+    connectedSSID = EspWifi.SSID().c_str();
     startWebServer();
   }
 }
@@ -52,12 +52,12 @@ void CalibreConnectActivity::onExit() {
   Activity::onExit();
 
   stopWebServer();
-  MDNS.end();
+  mdns_free();
 
   delay(50);
-  WiFi.disconnect(false);
+  EspWifi.disconnect(false);
   delay(30);
-  WiFi.mode(WIFI_OFF);
+  EspWifi.mode(WIFI_OFF);
   delay(30);
 }
 
@@ -74,7 +74,7 @@ void CalibreConnectActivity::startWebServer() {
   state = CalibreConnectState::SERVER_STARTING;
   requestUpdate();
 
-  if (MDNS.begin(HOSTNAME)) {
+  if ((mdns_init() == ESP_OK && mdns_hostname_set(HOSTNAME) == ESP_OK)) {
     // mDNS is optional for the Calibre plugin but still helpful for users.
     LOG_DBG("CAL", "mDNS started: http://%s.local/", HOSTNAME);
   }

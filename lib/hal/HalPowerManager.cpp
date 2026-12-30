@@ -1,7 +1,7 @@
 #include "HalPowerManager.h"
 
 #include <Logging.h>
-#include <WiFi.h>
+#include <EspWifi.h>
 #include <esp_sleep.h>
 
 #include <cassert>
@@ -30,7 +30,7 @@ void HalPowerManager::setPowerSaving(bool enabled) {
     return;  // invalid state
   }
 
-  auto wifiMode = WiFi.getMode();
+  auto wifiMode = EspWifi.getMode();
   if (wifiMode != WIFI_MODE_NULL) {
     // Wifi is active, force disabling power saving
     enabled = false;

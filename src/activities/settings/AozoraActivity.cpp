@@ -6,7 +6,7 @@
 #include <HalStorage.h>
 #include <I18n.h>
 #include <Logging.h>
-#include <WiFi.h>
+#include <EspWifi.h>
 
 #include <algorithm>
 #include <cstring>
@@ -67,16 +67,16 @@ AozoraActivity::AozoraActivity(GfxRenderer& renderer, MappedInputManager& mapped
 
 void AozoraActivity::onEnter() {
   Activity::onEnter();
-  WiFi.mode(WIFI_STA);
+  EspWifi.mode(WIFI_STA);
   startActivityForResult(std::make_unique<WifiSelectionActivity>(renderer, mappedInput),
                          [this](const ActivityResult& result) { onWifiSelectionComplete(!result.isCancelled); });
 }
 
 void AozoraActivity::onExit() {
   Activity::onExit();
-  WiFi.disconnect(false);
+  EspWifi.disconnect(false);
   delay(100);
-  WiFi.mode(WIFI_OFF);
+  EspWifi.mode(WIFI_OFF);
   delay(100);
 
   // Reload font caches that were freed for TLS memory

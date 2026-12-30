@@ -4,7 +4,7 @@
 #include <HalRTC.h>
 #include <I18n.h>
 #include <Logging.h>
-#include <WiFi.h>
+#include <EspWifi.h>
 #include <esp_sntp.h>
 
 #include <algorithm>
@@ -41,7 +41,7 @@ void WifiSelectionActivity::onEnter() {
 
   // Cache MAC address for display
   uint8_t mac[6];
-  WiFi.macAddress(mac);
+  EspWifi.macAddress(mac);
   char macStr[64];
   snprintf(macStr, sizeof(macStr), "%s %02x-%02x-%02x-%02x-%02x-%02x", tr(STR_MAC_ADDRESS), mac[0], mac[1], mac[2],
            mac[3], mac[4], mac[5]);
@@ -80,7 +80,7 @@ void WifiSelectionActivity::onExit() {
 
   // Stop any ongoing WiFi scan
   LOG_DBG("WIFI", "Deleting WiFi scan...");
-  WiFi.scanDelete();
+  EspWifi.scanDelete();
   LOG_DBG("WIFI", "Free heap after scanDelete: %d bytes", ESP.getFreeHeap());
 
   // Note: We do NOT disconnect WiFi here - the parent activity
@@ -97,16 +97,16 @@ void WifiSelectionActivity::startWifiScan() {
   requestUpdate();
 
   // Set WiFi mode to station
-  WiFi.mode(WIFI_STA);
-  WiFi.disconnect();
+  EspWifi.mode(WIFI_STA);
+  EspWifi.disconnect();
   delay(100);
 
   // Start async scan
-  WiFi.scanNetworks(true);  // true = async scan
+  EspWifi.scanNetworks(true);  // true = async scan
 }
 
 void WifiSelectionActivity::processWifiScanResults() {
-  const int16_t scanResult = WiFi.scanComplete();
+  const int16_t scanResult = EspWifi.scanComplete();
 
   if (scanResult == WIFI_SCAN_RUNNING) {
     // Scan still in progress
@@ -124,8 +124,8 @@ void WifiSelectionActivity::processWifiScanResults() {
   std::map<std::string, WifiNetworkInfo> uniqueNetworks;
 
   for (int i = 0; i < scanResult; i++) {
-    std::string ssid = WiFi.SSID(i).c_str();
-    const int32_t rssi = WiFi.RSSI(i);
+    std::string ssid = EspWifi.SSID(i).c_str();
+    const int32_t rssi = EspWifi.RSSI(i);
 
     // Skip hidden networks (empty SSID)
     if (ssid.empty()) {
@@ -139,7 +139,7 @@ void WifiSelectionActivity::processWifiScanResults() {
       WifiNetworkInfo network;
       network.ssid = ssid;
       network.rssi = rssi;
-      network.isEncrypted = (WiFi.encryptionType(i) != WIFI_AUTH_OPEN);
+      network.isEncrypted = (EspWifi.encryptionType(i) != WIFI_AUTH_OPEN);
       network.hasSavedPassword = WIFI_STORE.hasSavedCredential(network.ssid);
       uniqueNetworks[ssid] = network;
     }
@@ -160,7 +160,7 @@ void WifiSelectionActivity::processWifiScanResults() {
     return a.rssi > b.rssi;
   });
 
-  WiFi.scanDelete();
+  EspWifi.scanDelete();
   state = WifiSelectionState::NETWORK_LIST;
   selectedNetworkIndex = 0;
   requestUpdate();
@@ -218,21 +218,21 @@ void WifiSelectionActivity::attemptConnection() {
   connectionError.clear();
   requestUpdate();
 
-  WiFi.persistent(false);  // Credentials are managed by WifiCredentialStore; suppress SDK NVS auto-connect
-  WiFi.mode(WIFI_STA);
-  WiFi.disconnect(true, true);  // Abort any in-progress SDK auto-connect and clear NVS-saved SSID
+  EspWifi.persistent(false);  // Credentials are managed by WifiCredentialStore; suppress SDK NVS auto-connect
+  EspWifi.mode(WIFI_STA);
+  EspWifi.disconnect(true, true);  // Abort any in-progress SDK auto-connect and clear NVS-saved SSID
   delay(100);
 
   // Set hostname so routers show "CrossPoint-Reader-AABBCCDDEEFF" instead of "esp32-XXXXXXXXXXXX"
-  String mac = WiFi.macAddress();
+  String mac = EspWifi.macAddress();
   mac.replace(":", "");
   String hostname = "CrossPoint-Reader-" + mac;
-  WiFi.setHostname(hostname.c_str());
+  EspWifi.setHostname(hostname.c_str());
 
   if (selectedRequiresPassword && !enteredPassword.empty()) {
-    WiFi.begin(selectedSSID.c_str(), enteredPassword.c_str());
+    EspWifi.begin(selectedSSID.c_str(), enteredPassword.c_str());
   } else {
-    WiFi.begin(selectedSSID.c_str());
+    EspWifi.begin(selectedSSID.c_str());
   }
 }
 
@@ -241,7 +241,7 @@ void WifiSelectionActivity::checkConnectionStatus() {
     return;
   }
 
-  const wl_status_t status = WiFi.status();
+  const wl_status_t status = EspWifi.status();
 
   if (status == WL_CONNECTED) {
     // タイムゾーン設定（JST = UTC+9）+ NTP時刻同期（WiFi接続時は常に実行）
@@ -270,7 +270,7 @@ void WifiSelectionActivity::checkConnectionStatus() {
     }
 
     // Successfully connected
-    IPAddress ip = WiFi.localIP();
+    IPAddress ip = EspWifi.localIP();
     char ipStr[16];
     snprintf(ipStr, sizeof(ipStr), "%d.%d.%d.%d", ip[0], ip[1], ip[2], ip[3]);
     connectedIP = ipStr;
@@ -311,7 +311,7 @@ void WifiSelectionActivity::checkConnectionStatus() {
 
   // Check for timeout
   if (millis() - connectionStartTime > CONNECTION_TIMEOUT_MS) {
-    WiFi.disconnect();
+    EspWifi.disconnect();
     connectionError = tr(STR_ERROR_CONNECTION_TIMEOUT);
     state = WifiSelectionState::CONNECTION_FAILED;
     requestUpdate();

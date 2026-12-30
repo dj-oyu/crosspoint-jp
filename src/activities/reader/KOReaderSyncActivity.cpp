@@ -4,7 +4,7 @@
 #include <HalRTC.h>
 #include <I18n.h>
 #include <Logging.h>
-#include <WiFi.h>
+#include <EspWifi.h>
 #include <esp_sntp.h>
 
 #include "Epub/Section.h"
@@ -62,9 +62,9 @@ void wifiOff() {
   if (esp_sntp_enabled()) {
     esp_sntp_stop();
   }
-  WiFi.disconnect(false);
+  EspWifi.disconnect(false);
   delay(100);
-  WiFi.mode(WIFI_OFF);
+  EspWifi.mode(WIFI_OFF);
   delay(100);
 }
 }  // namespace
@@ -235,7 +235,7 @@ void KOReaderSyncActivity::onEnter() {
   }
 
   // Check if already connected (e.g. from settings page auth)
-  if (WiFi.status() == WL_CONNECTED) {
+  if (EspWifi.status() == WL_CONNECTED) {
     LOG_DBG("KOSync", "Already connected to WiFi");
     onWifiSelectionComplete(true);
     return;
