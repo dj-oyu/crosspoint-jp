@@ -1,6 +1,7 @@
 #include "WifiSelectionActivity.h"
 
 #include <GfxRenderer.h>
+#include <HalSys.h>
 #include <HalRTC.h>
 #include <I18n.h>
 #include <Logging.h>
@@ -76,18 +77,18 @@ void WifiSelectionActivity::onEnter() {
 void WifiSelectionActivity::onExit() {
   Activity::onExit();
 
-  LOG_DBG("WIFI", "Free heap at onExit start: %d bytes", ESP.getFreeHeap());
+  LOG_DBG("WIFI", "Free heap at onExit start: %d bytes", halFreeHeap());
 
   // Stop any ongoing WiFi scan
   LOG_DBG("WIFI", "Deleting WiFi scan...");
   EspWifi.scanDelete();
-  LOG_DBG("WIFI", "Free heap after scanDelete: %d bytes", ESP.getFreeHeap());
+  LOG_DBG("WIFI", "Free heap after scanDelete: %d bytes", halFreeHeap());
 
   // Note: We do NOT disconnect WiFi here - the parent activity
   // (CrossPointWebServerActivity) manages WiFi connection state. We just clean
   // up the scan and task.
 
-  LOG_DBG("WIFI", "Free heap at onExit end: %d bytes", ESP.getFreeHeap());
+  LOG_DBG("WIFI", "Free heap at onExit end: %d bytes", halFreeHeap());
 }
 
 void WifiSelectionActivity::startWifiScan() {
@@ -99,7 +100,7 @@ void WifiSelectionActivity::startWifiScan() {
   // Set WiFi mode to station
   EspWifi.mode(WIFI_STA);
   EspWifi.disconnect();
-  delay(100);
+  halDelayMs(100);
 
   // Start async scan
   EspWifi.scanNetworks(true);  // true = async scan
@@ -213,7 +214,7 @@ void WifiSelectionActivity::selectNetwork(const int index) {
 
 void WifiSelectionActivity::attemptConnection() {
   state = autoConnecting ? WifiSelectionState::AUTO_CONNECTING : WifiSelectionState::CONNECTING;
-  connectionStartTime = millis();
+  connectionStartTime = halMillis();
   connectedIP.clear();
   connectionError.clear();
   requestUpdate();
@@ -221,7 +222,7 @@ void WifiSelectionActivity::attemptConnection() {
   EspWifi.persistent(false);  // Credentials are managed by WifiCredentialStore; suppress SDK NVS auto-connect
   EspWifi.mode(WIFI_STA);
   EspWifi.disconnect(true, true);  // Abort any in-progress SDK auto-connect and clear NVS-saved SSID
-  delay(100);
+  halDelayMs(100);
 
   // Set hostname so routers show "CrossPoint-Reader-AABBCCDDEEFF" instead of "esp32-XXXXXXXXXXXX"
   String mac = EspWifi.macAddress();
@@ -310,7 +311,7 @@ void WifiSelectionActivity::checkConnectionStatus() {
   }
 
   // Check for timeout
-  if (millis() - connectionStartTime > CONNECTION_TIMEOUT_MS) {
+  if (halMillis() - connectionStartTime > CONNECTION_TIMEOUT_MS) {
     EspWifi.disconnect();
     connectionError = tr(STR_ERROR_CONNECTION_TIMEOUT);
     state = WifiSelectionState::CONNECTION_FAILED;

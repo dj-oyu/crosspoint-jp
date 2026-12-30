@@ -1,6 +1,7 @@
 #include "KOReaderSyncActivity.h"
 
 #include <GfxRenderer.h>
+#include <HalSys.h>
 #include <HalRTC.h>
 #include <I18n.h>
 #include <Logging.h>
@@ -63,9 +64,9 @@ void wifiOff() {
     esp_sntp_stop();
   }
   EspWifi.disconnect(false);
-  delay(100);
+  halDelayMs(100);
   EspWifi.mode(WIFI_OFF);
-  delay(100);
+  halDelayMs(100);
 }
 }  // namespace
 

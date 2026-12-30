@@ -1,6 +1,7 @@
 #include "CrossPointWebServer.h"
 
 #include <ArduinoJson.h>
+#include <HalSys.h>
 #include <Epub.h>
 #include <FontManager.h>
 #include <FsHelpers.h>
@@ -307,7 +308,7 @@ void CrossPointWebServer::begin() {
   // Store AP mode flag for later use (e.g., in handleStatus)
   apMode = isInApMode;
 
-  LOG_DBG("WEB", "[MEM] Free heap before begin: %d bytes", ESP.getFreeHeap());
+  LOG_DBG("WEB", "[MEM] Free heap before begin: %d bytes", halFreeHeap());
   LOG_DBG("WEB", "Network mode: %s", apMode ? "AP" : "STA");
 
   LOG_DBG("WEB", "Creating web server on port %d...", port);
@@ -320,7 +321,7 @@ void CrossPointWebServer::begin() {
   // Note: WebServer class doesn't have setNoDelay() in the standard ESP32 library.
   // We rely on disabling WiFi sleep for responsiveness.
 
-  LOG_DBG("WEB", "[MEM] Free heap after WebServer allocation: %d bytes", ESP.getFreeHeap());
+  LOG_DBG("WEB", "[MEM] Free heap after WebServer allocation: %d bytes", halFreeHeap());
 
   if (!server) {
     LOG_ERR("WEB", "Failed to create WebServer!");
@@ -372,7 +373,7 @@ void CrossPointWebServer::begin() {
     server->on(route.uri, route.method, route.handler, this, route.uploadHandler);
   }
   server->onNotFound(&bindRoute<CrossPointWebServer, &CrossPointWebServer::handleNotFound>, this);
-  LOG_DBG("WEB", "[MEM] Free heap after route setup: %d bytes", ESP.getFreeHeap());
+  LOG_DBG("WEB", "[MEM] Free heap after route setup: %d bytes", halFreeHeap());
 
   // Collect WebDAV headers and register handler
   const char* davHeaders[] = {"Depth", "Destination", "Overwrite", "If", "Lock-Token", "Timeout"};
@@ -413,7 +414,7 @@ void CrossPointWebServer::begin() {
   const String ipAddr = apMode ? EspWifi.softAPIP().toString() : EspWifi.localIP().toString();
   LOG_DBG("WEB", "Access at http://%s/", ipAddr.c_str());
   LOG_DBG("WEB", "WebSocket at ws://%s/ws", ipAddr.c_str());
-  LOG_DBG("WEB", "[MEM] Free heap after server.begin(): %d bytes", ESP.getFreeHeap());
+  LOG_DBG("WEB", "[MEM] Free heap after server.begin(): %d bytes", halFreeHeap());
 }
 
 void CrossPointWebServer::uploadTrampoline(void* ctx) {
@@ -451,14 +452,14 @@ void CrossPointWebServer::stop() {
   LOG_DBG("WEB", "STOP INITIATED - setting running=false first");
   running = false;  // Set this FIRST to prevent handleClient from using server
 
-  LOG_DBG("WEB", "[MEM] Free heap before stop: %d bytes", ESP.getFreeHeap());
+  LOG_DBG("WEB", "[MEM] Free heap before stop: %d bytes", halFreeHeap());
 
   // Brief delay to allow any in-flight handleClient() calls to complete
-  delay(20);
+  halDelayMs(20);
 
   server->stop();  // single httpd_stop() stops both HTTP and WS
   wsInstance = nullptr;
-  LOG_DBG("WEB", "[MEM] Free heap after server->stop(): %d bytes", ESP.getFreeHeap());
+  LOG_DBG("WEB", "[MEM] Free heap after server->stop(): %d bytes", halFreeHeap());
 
   // Clean up in-progress WebSocket upload and arena marks only after the
   // httpd task has fully exited.
@@ -479,15 +480,15 @@ void CrossPointWebServer::stop() {
   }
 
   // Brief delay before deletion
-  delay(10);
+  halDelayMs(10);
 
   server.reset();
   LOG_DBG("WEB", "Web server stopped and deleted");
-  LOG_DBG("WEB", "[MEM] Free heap after delete server: %d bytes", ESP.getFreeHeap());
+  LOG_DBG("WEB", "[MEM] Free heap after delete server: %d bytes", halFreeHeap());
 
   // Note: Static upload variables (uploadFileName, uploadPath, uploadError) are declared
   // later in the file and will be cleared when they go out of scope or on next upload
-  LOG_DBG("WEB", "[MEM] Free heap final: %d bytes", ESP.getFreeHeap());
+  LOG_DBG("WEB", "[MEM] Free heap final: %d bytes", halFreeHeap());
 }
 
 void CrossPointWebServer::handleClient() {
@@ -505,9 +506,9 @@ void CrossPointWebServer::handleClient() {
   }
 
   // Print debug every 10 seconds to confirm handleClient is being called
-  if (millis() - lastDebugPrint > 10000) {
+  if (halMillis() - lastDebugPrint > 10000) {
     LOG_DBG("WEB", "handleClient active, server running on port %d", port);
-    lastDebugPrint = millis();
+    lastDebugPrint = halMillis();
   }
 
   server->handleClient();
@@ -602,8 +603,8 @@ void CrossPointWebServer::handleStatus() const {
   doc["ip"] = ipAddr;
   doc["mode"] = apMode ? "AP" : "STA";
   doc["rssi"] = apMode ? 0 : EspWifi.RSSI();
-  doc["freeHeap"] = ESP.getFreeHeap();
-  doc["uptime"] = millis() / 1000;
+  doc["freeHeap"] = halFreeHeap();
+  doc["uptime"] = halMillis() / 1000;
   doc["screenWidth"] = renderer.getScreenWidth();
   doc["screenHeight"] = renderer.getScreenHeight();
 
@@ -825,11 +826,11 @@ static bool flushUploadBuffer(CrossPointWebServer::UploadState& state) {
     return true;
   }
   if (esp_task_wdt_status(nullptr) == ESP_OK) esp_task_wdt_reset();  // Reset watchdog before potentially slow SD write
-  const unsigned long writeStart = millis();
+  const unsigned long writeStart = halMillis();
   const bool ok = httpUploadWriter.flush([&state](const uint8_t* data, size_t len) {
     return state.file.write(data, len);
   });
-  totalWriteTime += millis() - writeStart;
+  totalWriteTime += halMillis() - writeStart;
   writeCount++;
   if (esp_task_wdt_status(nullptr) == ESP_OK) esp_task_wdt_reset();  // Reset watchdog after SD write
   state.bufferPos = httpUploadWriter.used;
@@ -861,7 +862,7 @@ void CrossPointWebServer::handleUpload(UploadState& state) const {
     state.size = 0;
     state.success = false;
     state.error = "";
-    uploadStartTime = millis();
+    uploadStartTime = halMillis();
     lastLoggedSize = 0;
     state.bufferPos = 0;
     totalWriteTime = 0;
@@ -885,7 +886,7 @@ void CrossPointWebServer::handleUpload(UploadState& state) const {
     }
 
     LOG_DBG("WEB", "[UPLOAD] START: %s to path: %s", state.fileName.c_str(), state.path.c_str());
-    LOG_DBG("WEB", "[UPLOAD] Free heap: %d bytes", ESP.getFreeHeap());
+    LOG_DBG("WEB", "[UPLOAD] Free heap: %d bytes", halFreeHeap());
 
     // Create file path
     String filePath = state.path;
@@ -924,9 +925,9 @@ void CrossPointWebServer::handleUpload(UploadState& state) const {
       // writer (unbuffered fallback if the arena was unavailable).
       auto flushFn = [&state](const uint8_t* data, size_t len) -> size_t {
         if (esp_task_wdt_status(nullptr) == ESP_OK) esp_task_wdt_reset();  // Reset watchdog before potentially slow SD write
-        const unsigned long writeStart = millis();
+        const unsigned long writeStart = halMillis();
         const size_t written = state.file.write(data, len);
-        totalWriteTime += millis() - writeStart;
+        totalWriteTime += halMillis() - writeStart;
         writeCount++;
         if (esp_task_wdt_status(nullptr) == ESP_OK) esp_task_wdt_reset();  // Reset watchdog after SD write
         return written;
@@ -943,7 +944,7 @@ void CrossPointWebServer::handleUpload(UploadState& state) const {
 
       // Log progress every 100KB
       if (state.size - lastLoggedSize >= 102400) {
-        const unsigned long elapsed = millis() - uploadStartTime;
+        const unsigned long elapsed = halMillis() - uploadStartTime;
         const float kbps = (elapsed > 0) ? (state.size / 1024.0) / (elapsed / 1000.0) : 0;
         LOG_DBG("WEB", "[UPLOAD] %d bytes (%.1f KB), %.1f KB/s, %d writes", state.size, state.size / 1024.0, kbps,
                 writeCount);
@@ -962,7 +963,7 @@ void CrossPointWebServer::handleUpload(UploadState& state) const {
 
       if (state.error.isEmpty()) {
         state.success = true;
-        const unsigned long elapsed = millis() - uploadStartTime;
+        const unsigned long elapsed = halMillis() - uploadStartTime;
         const float avgKbps = (elapsed > 0) ? (state.size / 1024.0) / (elapsed / 1000.0) : 0;
         const float writePercent = (elapsed > 0) ? (totalWriteTime * 100.0 / elapsed) : 0;
         LOG_DBG("WEB", "[UPLOAD] Complete: %s (%d bytes in %lu ms, avg %.1f KB/s)", state.fileName.c_str(), state.size,
@@ -1756,7 +1757,7 @@ esp_err_t CrossPointWebServer::wsHandlerCallback(httpd_req_t* req) {
       wsUploadPath = parsed.path.c_str();
       wsUploadReceived = 0;
       wsLastProgressSent = 0;
-      wsUploadStartTime = millis();
+      wsUploadStartTime = halMillis();
 
       // Build file path
       String filePath = wsUploadPath;
@@ -1789,7 +1790,7 @@ esp_err_t CrossPointWebServer::wsHandlerCallback(httpd_req_t* req) {
         wsUploadFile.close();
         wsLastCompleteName = wsUploadFileName;
         wsLastCompleteSize = 0;
-        wsLastCompleteAt = millis();
+        wsLastCompleteAt = halMillis();
         LOG_DBG("WS", "Zero-byte upload complete: %s", filePath.c_str());
         clearEpubCacheIfNeeded(filePath);
         sendWsText(req, "DONE");
@@ -1858,9 +1859,9 @@ esp_err_t CrossPointWebServer::wsHandlerCallback(httpd_req_t* req) {
 
       wsLastCompleteName = wsUploadFileName;
       wsLastCompleteSize = wsUploadSize;
-      wsLastCompleteAt = millis();
+      wsLastCompleteAt = halMillis();
 
-      unsigned long elapsed = millis() - wsUploadStartTime;
+      unsigned long elapsed = halMillis() - wsUploadStartTime;
       float kbps = (elapsed > 0) ? (wsUploadSize / 1024.0) / (elapsed / 1000.0) : 0;
 
       LOG_DBG("WS", "Upload complete: %s (%d bytes in %lu ms, %.1f KB/s)", wsUploadFileName.c_str(),
@@ -2086,18 +2087,18 @@ void CrossPointWebServer::handleWifiScan() const {
   const wifi_mode_t prevMode = EspWifi.getMode();
   if (apMode) {
     EspWifi.mode(WIFI_AP_STA);
-    delay(100);
+    halDelayMs(100);
   }
 
   // Use async scan to avoid long blocking calls that can trigger task watchdog resets.
-  const unsigned long scanStart = millis();
+  const unsigned long scanStart = halMillis();
   constexpr unsigned long SCAN_TIMEOUT_MS = 20000;
   EspWifi.scanNetworks(/*async=*/true, /*show_hidden=*/false);
 
   int n = WIFI_SCAN_RUNNING;
-  while (n == WIFI_SCAN_RUNNING && (millis() - scanStart) < SCAN_TIMEOUT_MS) {
+  while (n == WIFI_SCAN_RUNNING && (halMillis() - scanStart) < SCAN_TIMEOUT_MS) {
     if (esp_task_wdt_status(nullptr) == ESP_OK) esp_task_wdt_reset();
-    delay(20);
+    halDelayMs(20);
     n = EspWifi.scanComplete();
   }
 
@@ -2109,7 +2110,7 @@ void CrossPointWebServer::handleWifiScan() const {
   if (n == WIFI_SCAN_RUNNING) {
     EspWifi.scanDelete();
     server->send(500, "application/json", "{\"error\":\"Scan timeout\"}");
-    LOG_ERR("WEB", "WiFi scan timed out after %lu ms", millis() - scanStart);
+    LOG_ERR("WEB", "WiFi scan timed out after %lu ms", halMillis() - scanStart);
     return;
   }
 

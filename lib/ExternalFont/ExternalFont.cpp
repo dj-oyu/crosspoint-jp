@@ -1,6 +1,7 @@
 #include "ExternalFont.h"
 
 #include <HalStorage.h>
+#include <HalSys.h>
 #include <Logging.h>
 
 #include <algorithm>
@@ -377,7 +378,7 @@ void ExternalFont::preloadGlyphs(const uint32_t* codepoints, size_t count) {
   sorted.erase(std::unique(sorted.begin(), sorted.end()), sorted.end());
 
   LOG_DBG("EFT", "Preloading %zu unique glyphs", sorted.size());
-  const unsigned long startTime = millis();
+  const unsigned long startTime = halMillis();
 
   size_t loaded = 0;
   size_t skipped = 0;
@@ -394,5 +395,5 @@ void ExternalFont::preloadGlyphs(const uint32_t* codepoints, size_t count) {
     loaded++;
   }
 
-  LOG_DBG("EFT", "Preload done: %zu loaded, %zu already cached, took %lums", loaded, skipped, millis() - startTime);
+  LOG_DBG("EFT", "Preload done: %zu loaded, %zu already cached, took %lums", loaded, skipped, halMillis() - startTime);
 }

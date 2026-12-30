@@ -1,6 +1,7 @@
 #include "CssParser.h"
 
 #include <Arduino.h>
+#include <HalSys.h>
 #include <Logging.h>
 
 #include <algorithm>
@@ -398,8 +399,8 @@ void CssParser::processRuleBlockWithStyle(const std::string& selectorGroup, cons
 
   // Refuse new registrations when heap is nearly exhausted; inserting into
   // rulesBySelector_ would abort() on allocation failure (-fno-exceptions).
-  if (ESP.getFreeHeap() < MIN_FREE_HEAP_DURING_CSS_PARSE) {
-    LOG_DBG("CSS", "Low heap (%u bytes), dropping CSS rule registration", ESP.getFreeHeap());
+  if (halFreeHeap() < MIN_FREE_HEAP_DURING_CSS_PARSE) {
+    LOG_DBG("CSS", "Low heap (%u bytes), dropping CSS rule registration", static_cast<unsigned>(halFreeHeap()));
     return;
   }
 
@@ -594,8 +595,8 @@ bool CssParser::loadFromStream(FsFile& source) {
     // registering rules (issue #103). Rules collected so far are kept in RAM,
     // but we return false so the caller knows the parse is incomplete and
     // must not persist a truncated rule set to the cache.
-    if (ESP.getFreeHeap() < MIN_FREE_HEAP_DURING_CSS_PARSE) {
-      LOG_ERR("CSS", "Low heap during CSS parse (%u bytes), stopping early with %zu rules", ESP.getFreeHeap(),
+    if (halFreeHeap() < MIN_FREE_HEAP_DURING_CSS_PARSE) {
+      LOG_ERR("CSS", "Low heap during CSS parse (%u bytes), stopping early with %zu rules", static_cast<unsigned>(halFreeHeap()),
               rulesBySelector_.size());
       return false;
     }
@@ -651,11 +652,11 @@ bool CssParser::loadFromStream(FsFile& source) {
 
 CssStyle CssParser::resolveStyle(const std::string& tagName, const std::string& classAttr) const {
   static bool lowHeapWarningLogged = false;
-  if (ESP.getFreeHeap() < MIN_FREE_HEAP_FOR_CSS) {
+  if (halFreeHeap() < MIN_FREE_HEAP_FOR_CSS) {
     if (!lowHeapWarningLogged) {
       lowHeapWarningLogged = true;
       LOG_DBG("CSS", "Warning: low heap (%u bytes) below MIN_FREE_HEAP_FOR_CSS (%u), returning empty style",
-              ESP.getFreeHeap(), static_cast<unsigned>(MIN_FREE_HEAP_FOR_CSS));
+              halFreeHeap(), static_cast<unsigned>(MIN_FREE_HEAP_FOR_CSS));
     }
     return CssStyle{};
   }
@@ -861,8 +862,8 @@ bool CssParser::loadFromCache(const CssSelectorUsage* usage) {
     // Stop early when heap is nearly exhausted; inserting into
     // rulesBySelector_ would abort() on allocation failure (-fno-exceptions).
     // Rules loaded so far are kept.
-    if (ESP.getFreeHeap() < MIN_FREE_HEAP_DURING_CSS_PARSE) {
-      LOG_ERR("CSS", "Low heap while loading CSS cache (%u bytes), stopping early with %zu rules", ESP.getFreeHeap(),
+    if (halFreeHeap() < MIN_FREE_HEAP_DURING_CSS_PARSE) {
+      LOG_ERR("CSS", "Low heap while loading CSS cache (%u bytes), stopping early with %zu rules", static_cast<unsigned>(halFreeHeap()),
               rulesBySelector_.size());
       return true;
     }

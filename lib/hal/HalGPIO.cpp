@@ -1,4 +1,5 @@
 #include <BoardConfig.h>
+#include <HalSys.h>
 #include <HalGPIO.h>
 #include <Logging.h>
 #include <Preferences.h>
@@ -169,7 +170,7 @@ HalGPIO::DeviceType detectDeviceTypeWithFingerprint() {
 
   // No cache yet: run active X3 fingerprint probe and persist result.
   const X3GPIO::X3ProbeResult pass1 = X3GPIO::runX3ProbePass();
-  delay(2);
+  halDelayMs(2);
   const X3GPIO::X3ProbeResult pass2 = X3GPIO::runX3ProbePass();
 
   const uint8_t score1 = pass1.score();
@@ -367,7 +368,7 @@ unsigned long HalGPIO::getHeldTime() const { return inputMgr.getHeldTime(); }
 void HalGPIO::startDeepSleep() {
   // Ensure that the power button has been released to avoid immediately turning back on if you're holding it
   while (inputMgr.isPressed(BTN_POWER)) {
-    delay(50);
+    halDelayMs(50);
     inputMgr.update();
   }
   // Arm the wakeup trigger *after* the button is released
@@ -385,19 +386,19 @@ void HalGPIO::verifyPowerButtonWakeup(uint16_t requiredDurationMs, bool shortPre
   // can still power on the device. Tighten wake debounce/state handling here.
 
   // Calibrate: subtract boot time already elapsed, assuming button held since boot
-  const uint16_t calibration = millis();
+  const uint16_t calibration = halMillis();
   const uint16_t calibratedDuration = (calibration < requiredDurationMs) ? (requiredDurationMs - calibration) : 1;
 
-  const auto start = millis();
+  const auto start = halMillis();
   inputMgr.update();
   // inputMgr.isPressed() may take up to ~500ms to return correct state
-  while (!inputMgr.isPressed(BTN_POWER) && millis() - start < 1000) {
-    delay(10);
+  while (!inputMgr.isPressed(BTN_POWER) && halMillis() - start < 1000) {
+    halDelayMs(10);
     inputMgr.update();
   }
   if (inputMgr.isPressed(BTN_POWER)) {
     do {
-      delay(10);
+      halDelayMs(10);
       inputMgr.update();
     } while (inputMgr.isPressed(BTN_POWER) && inputMgr.getHeldTime() < calibratedDuration);
     if (inputMgr.getHeldTime() < calibratedDuration) {
@@ -417,7 +418,7 @@ bool HalGPIO::isUsbConnected() const {
       if (X3GPIO::readBQ27220CurrentMA(&currentMa)) {
         return currentMa > 0;
       }
-      delay(2);
+      halDelayMs(2);
     }
     return false;
   }

@@ -1,6 +1,7 @@
 #include "FirmwareFlasher.h"
 
 #include <Arduino.h>
+#include <HalSys.h>
 #include <HalStorage.h>
 #include <Logging.h>
 #include <bearssl.h>
@@ -285,7 +286,7 @@ Result flashFromSdPath(const char* sdPath, ProgressCb onProgress, void* ctx, boo
     }
     streamPos += want;
     if (onProgress) onProgress(streamPos, firmwareSize, ctx);
-    delay(1);
+    halDelayMs(1);
   }
   file.close();
 

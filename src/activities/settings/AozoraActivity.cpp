@@ -1,6 +1,7 @@
 #include "AozoraActivity.h"
 
 #include <ArduinoJson.h>
+#include <HalSys.h>
 #include <FontManager.h>
 #include <GfxRenderer.h>
 #include <HalStorage.h>
@@ -75,9 +76,9 @@ void AozoraActivity::onEnter() {
 void AozoraActivity::onExit() {
   Activity::onExit();
   EspWifi.disconnect(false);
-  delay(100);
+  halDelayMs(100);
   EspWifi.mode(WIFI_OFF);
-  delay(100);
+  halDelayMs(100);
 
   // Reload font caches that were freed for TLS memory
   FontManager::getInstance().loadSettings();
@@ -163,20 +164,20 @@ static void formatNetworkError(char* buf, size_t bufSize, int result) {
 }
 
 static bool fetchApiJson(const char* url, JsonDocument& doc) {
-  LOG_DBG("AOZORA", "API call: %s (heap=%d)", url, ESP.getFreeHeap());
+  LOG_DBG("AOZORA", "API call: %s (heap=%d)", url, halFreeHeap());
 
   HttpDownloader::DownloadError result = HttpDownloader::HTTP_ERROR;
   for (int attempt = 0; attempt < API_MAX_RETRIES; attempt++) {
     if (attempt > 0) {
       LOG_DBG("AOZORA", "Retry %d/%d", attempt + 1, API_MAX_RETRIES);
-      delay(1000);
+      halDelayMs(1000);
     }
     // HttpDownloader は esp_http_client の HTTP_TIMEOUT_MS=60000 を使うため、
     // 従来 fork にあった 30000 ms タイムアウト引数は不要 (本家 API に合わせて除去)。
     result = HttpDownloader::downloadToFile(url, API_TMP_FILE);
     if (result == HttpDownloader::OK) break;
     LOG_ERR("AOZORA", "API fetch attempt %d failed: err=%d http=%d heap=%d blk=%d", attempt + 1, result,
-            HttpDownloader::lastHttpCode, static_cast<int>(ESP.getFreeHeap()), static_cast<int>(ESP.getMaxAllocHeap()));
+            HttpDownloader::lastHttpCode, static_cast<int>(halFreeHeap()), static_cast<int>(halMaxAllocHeap()));
     Storage.remove(API_TMP_FILE);
   }
 
@@ -402,7 +403,7 @@ bool AozoraActivity::downloadWithRetry(const char* url, const char* destPath) {
   for (int attempt = 0; attempt < API_MAX_RETRIES; attempt++) {
     if (attempt > 0) {
       LOG_DBG("AOZORA", "Download retry %d/%d", attempt + 1, API_MAX_RETRIES);
-      delay(1000);
+      halDelayMs(1000);
     }
     downloadProgress_ = 0;
     downloadTotal_ = 0;
@@ -415,7 +416,7 @@ bool AozoraActivity::downloadWithRetry(const char* url, const char* destPath) {
     if (result == HttpDownloader::OK) return true;
     LOG_ERR("AOZORA", "Download attempt %d failed: err=%d http=%d tls=%d/%X heap=%d blk=%d", attempt + 1, result,
             HttpDownloader::lastHttpCode, HttpDownloader::lastTlsError, HttpDownloader::lastTlsFlags,
-            static_cast<int>(ESP.getFreeHeap()), static_cast<int>(ESP.getMaxAllocHeap()));
+            static_cast<int>(halFreeHeap()), static_cast<int>(halMaxAllocHeap()));
   }
 
   char buf[160];

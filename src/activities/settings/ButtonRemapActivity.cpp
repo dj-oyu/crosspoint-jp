@@ -1,6 +1,7 @@
 #include "ButtonRemapActivity.h"
 
 #include <GfxRenderer.h>
+#include <HalSys.h>
 #include <I18n.h>
 
 #include <algorithm>
@@ -37,7 +38,7 @@ void ButtonRemapActivity::onExit() { Activity::onExit(); }
 
 void ButtonRemapActivity::loop() {
   // Clear any temporary warning after its timeout.
-  if (errorUntil > 0 && millis() > errorUntil) {
+  if (errorUntil > 0 && halMillis() > errorUntil) {
     errorMessage.clear();
     errorUntil = 0;
     requestUpdate();
@@ -177,7 +178,7 @@ bool ButtonRemapActivity::validateUnassigned(const uint8_t pressedButton) {
   for (uint8_t i = 0; i < kRoleCount; i++) {
     if (tempMapping[i] == pressedButton && i != currentStep) {
       errorMessage = tr(STR_ALREADY_ASSIGNED);
-      errorUntil = millis() + kErrorDisplayMs;
+      errorUntil = halMillis() + kErrorDisplayMs;
       return false;
     }
   }

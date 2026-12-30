@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include <HalSys.h>
 #include <Epub.h>
 #include <FontCacheManager.h>
 #include <FontDecompressor.h>
@@ -166,26 +167,26 @@ void verifyPowerButtonDuration() {
   }
 
   // Give the user up to 1000ms to start holding the power button, and must hold for SETTINGS.getPowerButtonDuration()
-  const auto start = millis();
+  const auto start = halMillis();
   bool abort = false;
   // Subtract the current time, because inputManager only starts counting the HeldTime from the first update()
   // This way, we remove the time we already took to reach here from the duration,
-  // assuming the button was held until now from millis()==0 (i.e. device start time).
+  // assuming the button was held until now from halMillis()==0 (i.e. device start time).
   const uint16_t calibration = start;
   const uint16_t calibratedPressDuration =
       (calibration < SETTINGS.getPowerButtonDuration()) ? SETTINGS.getPowerButtonDuration() - calibration : 1;
 
   gpio.update();
   // Needed because inputManager.isPressed() may take up to ~500ms to return the correct state
-  while (!gpio.isPressed(HalGPIO::BTN_POWER) && millis() - start < 1000) {
-    delay(10);  // only wait 10ms each iteration to not delay too much in case of short configured duration.
+  while (!gpio.isPressed(HalGPIO::BTN_POWER) && halMillis() - start < 1000) {
+    halDelayMs(10);  // only wait 10ms each iteration to not delay too much in case of short configured duration.
     gpio.update();
   }
 
-  t2 = millis();
+  t2 = halMillis();
   if (gpio.isPressed(HalGPIO::BTN_POWER)) {
     do {
-      delay(10);
+      halDelayMs(10);
       gpio.update();
     } while (gpio.isPressed(HalGPIO::BTN_POWER) && gpio.getHeldTime() < calibratedPressDuration);
     abort = gpio.getHeldTime() < calibratedPressDuration;
@@ -202,7 +203,7 @@ void verifyPowerButtonDuration() {
 void waitForPowerRelease() {
   gpio.update();
   while (gpio.isPressed(HalGPIO::BTN_POWER)) {
-    delay(50);
+    halDelayMs(50);
     gpio.update();
   }
 }
@@ -322,7 +323,7 @@ static void resetSpiPins() {
 }
 
 void setup() {
-  t1 = millis();
+  t1 = halMillis();
 
   // タイムゾーン設定（JST = UTC+9）。ディープスリープ後のリブートでも
   // localtime_r()が日本時間を返すようにするため、起動直後に設定する。
@@ -347,7 +348,7 @@ void setup() {
   // 250ms の delay は USB Serial/JTAG ペリフェラルの電源投入とホスト側の
   // enumeration 完了を待つためのもの。cold boot で races を防ぐ。
   // (upstream crosspoint-reader/develop より)
-  delay(250);
+  halDelayMs(250);
   Serial.begin(115200);
   logSerial.setTxTimeoutMs(1);  // Load-bearing: これがないと未接続時に write でブロック
 #endif
@@ -423,10 +424,10 @@ void setup() {
   bool recoveryFirmwareMode = false;
   if (wakeupReason == HalGPIO::WakeupReason::PowerButton) {
     // isPressed() needs ~half a second to settle after boot.
-    const unsigned long settleStart = millis();
-    while (millis() - settleStart < 500) {
+    const unsigned long settleStart = halMillis();
+    while (halMillis() - settleStart < 500) {
       gpio.update();
-      delay(10);
+      halDelayMs(10);
     }
     const uint8_t recoveryButton = gpio.deviceIsX3() ? HalGPIO::BTN_UP : HalGPIO::BTN_DOWN;
     if (gpio.isPressed(recoveryButton)) {
@@ -451,7 +452,7 @@ void setup() {
   // allocated once at boot so hot paths never fragment the heap.
   if (globalScratchArena().init(50000)) {
     LOG_INF("MAIN", "ScratchArena capacity=%zu remaining=%zu freeHeap=%d", globalScratchArena().capacity(),
-            globalScratchArena().remaining(), ESP.getFreeHeap());
+            globalScratchArena().remaining(), halFreeHeap());
   } else {
     LOG_ERR("MAIN", "ScratchArena init failed");
   }
@@ -558,7 +559,7 @@ void setup() {
 
 void loop() {
   static unsigned long maxLoopDuration = 0;
-  const unsigned long loopStartTime = millis();
+  const unsigned long loopStartTime = halMillis();
   static unsigned long lastMemPrint = 0;
 
   mappedInputManager.update();
@@ -566,14 +567,14 @@ void loop() {
 
   renderer.setFadingFix(SETTINGS.fadingFix);
 
-  if (Serial && millis() - lastMemPrint >= 10000) {
-    LOG_INF("MEM", "Free: %d bytes, Total: %d bytes, Min Free: %d bytes, MaxAlloc: %d bytes", ESP.getFreeHeap(),
-            ESP.getHeapSize(), ESP.getMinFreeHeap(), ESP.getMaxAllocHeap());
-    lastMemPrint = millis();
+  if (Serial && halMillis() - lastMemPrint >= 10000) {
+    LOG_INF("MEM", "Free: %d bytes, Total: %d bytes, Min Free: %d bytes, MaxAlloc: %d bytes", halFreeHeap(),
+            halHeapSize(), halMinFreeHeap(), halMaxAllocHeap());
+    lastMemPrint = halMillis();
   }
 
   // Check for any user activity (button press or release) or active background work
-  static unsigned long lastActivityTime = millis();
+  static unsigned long lastActivityTime = halMillis();
 
   // Handle incoming serial commands,
   // nb: we use logSerial from logging to avoid deprecation warnings
@@ -581,7 +582,7 @@ void loop() {
     String line = logSerial.readStringUntil('\n');
     if (line.startsWith("CMD:")) {
       // Keep the device awake while a host is driving it via serial commands.
-      lastActivityTime = millis();
+      lastActivityTime = halMillis();
       powerManager.setPowerSaving(false);
       String cmd = line.substring(4);
       cmd.trim();
@@ -601,7 +602,7 @@ void loop() {
         activityManager.goHome();
         logSerial.printf("HOME_OK\n");
       } else if (cmd == "MEM") {
-        logSerial.printf("MEM:%d,%d,%d\n", ESP.getFreeHeap(), ESP.getMinFreeHeap(), ESP.getMaxAllocHeap());
+        logSerial.printf("MEM:%d,%d,%d\n", halFreeHeap(), halMinFreeHeap(), halMaxAllocHeap());
       } else if (cmd.startsWith("OPEN ")) {
         String path = cmd.substring(5);
         path.trim();
@@ -652,7 +653,7 @@ void loop() {
   }
   if (gpio.wasAnyPressed() || gpio.wasAnyReleased() || halTiltSensor.hadActivity() ||
       activityManager.preventAutoSleep()) {
-    lastActivityTime = millis();         // Reset inactivity timer
+    lastActivityTime = halMillis();         // Reset inactivity timer
     powerManager.setPowerSaving(false);  // Restore normal CPU frequency on user activity
   }
 
@@ -671,7 +672,7 @@ void loop() {
   }
 
   const unsigned long sleepTimeoutMs = SETTINGS.getSleepTimeoutMs();
-  if (millis() - lastActivityTime >= sleepTimeoutMs) {
+  if (halMillis() - lastActivityTime >= sleepTimeoutMs) {
     LOG_DBG("SLP", "Auto-sleep triggered after %lu ms of inactivity", sleepTimeoutMs);
     enterDeepSleep();
     // This should never be hit as `enterDeepSleep` calls esp_deep_sleep_start
@@ -702,11 +703,11 @@ void loop() {
     activityManager.requestUpdate();
   }
 
-  const unsigned long activityStartTime = millis();
+  const unsigned long activityStartTime = halMillis();
   activityManager.loop();
-  const unsigned long activityDuration = millis() - activityStartTime;
+  const unsigned long activityDuration = halMillis() - activityStartTime;
 
-  const unsigned long loopDuration = millis() - loopStartTime;
+  const unsigned long loopDuration = halMillis() - loopStartTime;
   if (loopDuration > maxLoopDuration) {
     maxLoopDuration = loopDuration;
     if (maxLoopDuration > 50) {
@@ -721,13 +722,13 @@ void loop() {
     powerManager.setPowerSaving(false);  // Make sure we're at full performance when skipLoopDelay is requested
     yield();                             // Give FreeRTOS a chance to run tasks, but return immediately
   } else {
-    if (millis() - lastActivityTime >= HalPowerManager::IDLE_POWER_SAVING_MS) {
+    if (halMillis() - lastActivityTime >= HalPowerManager::IDLE_POWER_SAVING_MS) {
       // If we've been inactive for a while, increase the delay to save power
       powerManager.setPowerSaving(true);  // Lower CPU frequency after extended inactivity
-      delay(50);
+      halDelayMs(50);
     } else {
       // Short delay to prevent tight loop while still being responsive
-      delay(10);
+      halDelayMs(10);
     }
   }
 }

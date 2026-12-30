@@ -1,9 +1,10 @@
 #include "ButtonNavigator.h"
+#include <HalSys.h>
 
 const MappedInputManager* ButtonNavigator::mappedInput = nullptr;
 uint32_t ButtonNavigator::lastRenderEndTime = 0;
 
-void ButtonNavigator::notifyRenderCompleted() { lastRenderEndTime = millis(); }
+void ButtonNavigator::notifyRenderCompleted() { lastRenderEndTime = halMillis(); }
 
 void ButtonNavigator::onNext(const Callback& callback) {
   onNextPress(callback);
@@ -38,7 +39,7 @@ void ButtonNavigator::onPress(const Buttons& buttons, const Callback& callback) 
   });
 
   if (wasPressed) {
-    lastContinuousNavTime = millis();
+    lastContinuousNavTime = halMillis();
     callback();
   }
 }
@@ -64,7 +65,7 @@ void ButtonNavigator::onContinuous(const Buttons& buttons, const Callback& callb
 
   if (isPressed) {
     callback();
-    lastContinuousNavTime = millis();
+    lastContinuousNavTime = halMillis();
   }
 }
 
@@ -76,12 +77,12 @@ bool ButtonNavigator::shouldNavigateContinuously() const {
   // debounce can detect a button that was released during the render before
   // continuous auto-repeat is allowed to fire.
   constexpr uint32_t kPostRenderSettleMs = 60;
-  if (lastRenderEndTime != 0 && (millis() - lastRenderEndTime) < kPostRenderSettleMs) {
+  if (lastRenderEndTime != 0 && (halMillis() - lastRenderEndTime) < kPostRenderSettleMs) {
     return false;
   }
 
   const bool buttonHeldLongEnough = mappedInput->getHeldTime() > continuousStartMs;
-  const bool navigationIntervalElapsed = (millis() - lastContinuousNavTime) > continuousIntervalMs;
+  const bool navigationIntervalElapsed = (halMillis() - lastContinuousNavTime) > continuousIntervalMs;
 
   return buttonHeldLongEnough && navigationIntervalElapsed;
 }

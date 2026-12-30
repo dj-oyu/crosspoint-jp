@@ -1,6 +1,7 @@
 #include "OtaUpdateActivity.h"
 
 #include <GfxRenderer.h>
+#include <HalSys.h>
 #include <I18n.h>
 #include <EspWifi.h>
 
@@ -70,9 +71,9 @@ void OtaUpdateActivity::onExit() {
 
   // Turn off wifi
   EspWifi.disconnect(false);  // false = don't erase credentials, send disconnect frame
-  delay(100);              // Allow disconnect frame to be sent
+  halDelayMs(100);              // Allow disconnect frame to be sent
   EspWifi.mode(WIFI_OFF);
-  delay(100);  // Allow WiFi hardware to fully power down
+  halDelayMs(100);  // Allow WiFi hardware to fully power down
 }
 
 // 「設定 → 本体 → デバッグ表示」がONのときだけ、チャネル判定の根拠を画面に出す。
@@ -211,8 +212,8 @@ void OtaUpdateActivity::loop() {
       // 描き切ってから再起動する。requestUpdate() だけでは描画前に restart して
       // しまい、ユーザーに何も見えない。
       requestUpdateAndWait();
-      delay(1500);
-      ESP.restart();
+      halDelayMs(1500);
+      halRestart();
     }
 
     if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {

@@ -1,6 +1,7 @@
 #include "KOReaderAuthActivity.h"
 
 #include <GfxRenderer.h>
+#include <HalSys.h>
 #include <I18n.h>
 #include <EspWifi.h>
 
@@ -67,9 +68,9 @@ void KOReaderAuthActivity::onExit() {
 
   // Turn off wifi
   EspWifi.disconnect(false);
-  delay(100);
+  halDelayMs(100);
   EspWifi.mode(WIFI_OFF);
-  delay(100);
+  halDelayMs(100);
 }
 
 void KOReaderAuthActivity::render(RenderLock&&) {

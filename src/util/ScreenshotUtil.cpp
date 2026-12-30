@@ -1,6 +1,7 @@
 #include "ScreenshotUtil.h"
 
 #include <Arduino.h>
+#include <HalSys.h>
 #include <BitmapHelpers.h>
 #include <GfxRenderer.h>
 #include <HalStorage.h>
@@ -13,7 +14,7 @@
 void ScreenshotUtil::takeScreenshot(GfxRenderer& renderer) {
   const uint8_t* fb = renderer.getFrameBuffer();
   if (fb) {
-    String filename_str = "/screenshots/screenshot-" + String(millis()) + ".bmp";
+    String filename_str = "/screenshots/screenshot-" + String(halMillis()) + ".bmp";
     if (ScreenshotUtil::saveFramebufferAsBmp(filename_str.c_str(), fb, renderer.getDisplayWidth(),
                                              renderer.getDisplayHeight())) {
       LOG_DBG("SCR", "Screenshot saved to %s", filename_str.c_str());
@@ -28,7 +29,7 @@ void ScreenshotUtil::takeScreenshot(GfxRenderer& renderer) {
   if (renderer.storeBwBuffer()) {
     renderer.drawRect(6, 6, renderer.getDisplayHeight() - 12, renderer.getDisplayWidth() - 12, 2, true);
     renderer.displayBuffer();
-    delay(1000);
+    halDelayMs(1000);
     renderer.restoreBwBuffer();
     renderer.displayBuffer(HalDisplay::RefreshMode::HALF_REFRESH);
   }

@@ -1,6 +1,7 @@
 #include "HalPowerManager.h"
 
 #include <Logging.h>
+#include <HalSys.h>
 #include <EspWifi.h>
 #include <esp_sleep.h>
 
@@ -63,7 +64,7 @@ void HalPowerManager::setPowerSaving(bool enabled) {
 void HalPowerManager::startDeepSleep(HalGPIO& gpio, bool useFullPowerOff) const {
   // Ensure that the power button has been released to avoid immediately turning back on if you're holding it
   while (gpio.isPressed(HalGPIO::BTN_POWER)) {
-    delay(50);
+    halDelayMs(50);
     gpio.update();
   }
   // Pre-sleep routines from the original firmware (crosspoint-reader/crosspoint-reader#1298)
@@ -86,7 +87,7 @@ void HalPowerManager::startDeepSleep(HalGPIO& gpio, bool useFullPowerOff) const 
 
 uint16_t HalPowerManager::getBatteryPercentage() const {
   if (_batteryUseI2C) {
-    const unsigned long now = millis();
+    const unsigned long now = halMillis();
     if (_batteryLastPollMs != 0 && (now - _batteryLastPollMs) < BATTERY_POLL_MS) {
       return _batteryCachedPercent;
     }

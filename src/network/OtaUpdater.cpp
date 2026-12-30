@@ -6,6 +6,7 @@
 // the local header last and break the build.
 #include "HttpDownloader.h"
 #include <Logging.h>
+#include <HalSys.h>
 #include <ReleaseJsonParser.h>
 #include <esp_ota_ops.h>
 #include <esp_wifi.h>
@@ -100,7 +101,7 @@ OtaUpdater::OtaUpdaterError OtaUpdater::fetchReleases(const char* url, ReleaseJs
     LOG_ERR("OTA", "Release check fetch failed: %s", url);
     char buf[64];
     snprintf(buf, sizeof(buf), "fetch fail http=%d heap=%dKB", HttpDownloader::lastHttpCode,
-             static_cast<int>(ESP.getFreeHeap() / 1024));
+             static_cast<int>(halFreeHeap() / 1024));
     lastErrorDetail = buf;
     return HTTP_ERROR;
   }
@@ -215,7 +216,7 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgres
     LOG_ERR("OTA", "esp_ota_begin failed: %s", esp_err_to_name(esp_err));
     char buf[96];
     snprintf(buf, sizeof(buf), "begin:%s heap=%dKB", shortErrName(esp_err_to_name(esp_err)),
-             static_cast<int>(ESP.getFreeHeap() / 1024));
+             static_cast<int>(halFreeHeap() / 1024));
     lastErrorDetail = buf;
     return INTERNAL_UPDATE_ERROR;
   }
@@ -269,12 +270,12 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgres
     char buf[128];
     if (!flashOk) {
       snprintf(buf, sizeof(buf), "write:%s r=%d/%d|heap=%dKB blk=%dKB", shortErrName(esp_err_to_name(writeErr)),
-               static_cast<int>(processedSize), static_cast<int>(totalSize), static_cast<int>(ESP.getFreeHeap() / 1024),
-               static_cast<int>(ESP.getMaxAllocHeap() / 1024));
+               static_cast<int>(processedSize), static_cast<int>(totalSize), static_cast<int>(halFreeHeap() / 1024),
+               static_cast<int>(halMaxAllocHeap() / 1024));
     } else {
       snprintf(buf, sizeof(buf), "fetch http=%d r=%d/%d|heap=%dKB blk=%dKB", HttpDownloader::lastHttpCode,
-               static_cast<int>(processedSize), static_cast<int>(totalSize), static_cast<int>(ESP.getFreeHeap() / 1024),
-               static_cast<int>(ESP.getMaxAllocHeap() / 1024));
+               static_cast<int>(processedSize), static_cast<int>(totalSize), static_cast<int>(halFreeHeap() / 1024),
+               static_cast<int>(halMaxAllocHeap() / 1024));
     }
     lastErrorDetail = buf;
     esp_ota_abort(otaHandle);
@@ -286,8 +287,8 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgres
     LOG_ERR("OTA", "esp_ota_end failed: %s", esp_err_to_name(esp_err));
     char buf[128];
     snprintf(buf, sizeof(buf), "end:%s r=%d/%d|heap=%dKB blk=%dKB", shortErrName(esp_err_to_name(esp_err)),
-             static_cast<int>(processedSize), static_cast<int>(totalSize), static_cast<int>(ESP.getFreeHeap() / 1024),
-             static_cast<int>(ESP.getMaxAllocHeap() / 1024));
+             static_cast<int>(processedSize), static_cast<int>(totalSize), static_cast<int>(halFreeHeap() / 1024),
+             static_cast<int>(halMaxAllocHeap() / 1024));
     lastErrorDetail = buf;
     return INTERNAL_UPDATE_ERROR;
   }
