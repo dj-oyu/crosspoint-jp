@@ -144,10 +144,15 @@ void SPIClass::begin(int8_t sck, int8_t miso, int8_t mosi, int8_t ss) {
 }
 
 void SPIClass::end() {
-  if (dev_) {
-    spi_bus_remove_device(dev_);
-    dev_ = nullptr;
+  for (size_t i = 0; i < kMaxCachedDevices; ++i) {
+    if (cache_[i].handle) {
+      spi_bus_remove_device(cache_[i].handle);
+      cache_[i].handle = nullptr;
+      cache_[i].freqHz = 0;
+      cache_[i].mode = 0xFF;
+    }
   }
+  dev_ = nullptr;
   if (initialized_) {
     spi_bus_free(host_);
     initialized_ = false;
@@ -161,18 +166,42 @@ spi_device_handle_t SPIClass::ensureDevice(uint32_t freqHz, uint8_t mode) {
   if (dev_ && curFreq_ == freqHz && curMode_ == mode) {
     return dev_;
   }
-  if (dev_) {
-    spi_bus_remove_device(dev_);
-    dev_ = nullptr;
+  // Check fixed cache first (avoids remove_device/add_device thrashing
+  // between SdFat and FreeInkDisplay sharing SPI2_HOST).
+  for (size_t i = 0; i < kMaxCachedDevices; ++i) {
+    if (cache_[i].handle && cache_[i].freqHz == freqHz && cache_[i].mode == mode) {
+      dev_ = cache_[i].handle;
+      curFreq_ = freqHz;
+      curMode_ = mode;
+      return dev_;
+    }
+  }
+  // Find an empty slot, or evict slot 0.
+  size_t slot = kMaxCachedDevices;
+  for (size_t i = 0; i < kMaxCachedDevices; ++i) {
+    if (!cache_[i].handle) {
+      slot = i;
+      break;
+    }
+  }
+  if (slot == kMaxCachedDevices) {
+    slot = 0;
+    spi_bus_remove_device(cache_[slot].handle);
+    cache_[slot].handle = nullptr;
   }
   spi_device_interface_config_t devCfg = {};
   devCfg.clock_speed_hz = static_cast<int>(freqHz);
   devCfg.mode = mode & 0x03;
   devCfg.spics_io_num = -1;  // callers drive CS manually via GPIO
   devCfg.queue_size = 1;
-  if (spi_bus_add_device(host_, &devCfg, &dev_) != ESP_OK) {
+  spi_device_handle_t handle = nullptr;
+  if (spi_bus_add_device(host_, &devCfg, &handle) != ESP_OK) {
     return nullptr;
   }
+  cache_[slot].freqHz = freqHz;
+  cache_[slot].mode = mode;
+  cache_[slot].handle = handle;
+  dev_ = handle;
   curFreq_ = freqHz;
   curMode_ = mode;
   return dev_;

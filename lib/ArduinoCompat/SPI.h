@@ -47,6 +47,13 @@ class SPIClass {
   void writePattern(const uint8_t* data, uint8_t size, uint32_t repeat);
 
  private:
+  static constexpr size_t kMaxCachedDevices = 4;
+  struct CachedDev {
+    uint32_t freqHz = 0;
+    uint8_t mode = 0xFF;
+    spi_device_handle_t handle = nullptr;
+  };
+
   spi_device_handle_t ensureDevice(uint32_t freqHz, uint8_t mode);
 
   spi_host_device_t host_;
@@ -55,6 +62,7 @@ class SPIClass {
   int8_t miso_ = -1;
   int8_t mosi_ = -1;
   int8_t ss_ = -1;
+  CachedDev cache_[kMaxCachedDevices] = {};
   spi_device_handle_t dev_ = nullptr;
   uint32_t curFreq_ = 0;
   uint8_t curMode_ = 0xFF;
