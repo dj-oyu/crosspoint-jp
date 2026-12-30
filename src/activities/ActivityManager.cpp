@@ -16,6 +16,7 @@
 #include "reader/ReaderActivity.h"
 #include "settings/OpdsServerListActivity.h"
 #include "settings/SettingsActivity.h"
+#include "util/ButtonNavigator.h"
 #include "util/FullScreenMessageActivity.h"
 
 void ActivityManager::begin() {
@@ -34,6 +35,7 @@ void ActivityManager::renderCurrent() {
     currentActivity->render(RenderLock{});
   }
   isRendering = false;
+  ButtonNavigator::notifyRenderCompleted();
 }
 
 void ActivityManager::loop() {
