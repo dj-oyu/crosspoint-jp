@@ -16,7 +16,7 @@
 #include <Logging.h>
 #include <ScratchArena.h>
 #include <HalI2C.h>
-#include <SPI.h>
+#include <HalSerial.h>
 #include <builtinFonts/all.h>
 #include <esp_task_wdt.h>
 #include <sys/time.h>
@@ -342,8 +342,7 @@ void setup() {
   // enumeration 完了を待つためのもの。cold boot で races を防ぐ。
   // (upstream crosspoint-reader/develop より)
   halDelayMs(250);
-  Serial.begin(115200);
-  logSerial.setTxTimeoutMs(1);  // Load-bearing: これがないと未接続時に write でブロック
+  HalSerial::begin();
 #endif
 
   LOG_INF("MAIN", "Hardware detect: %s", gpio.deviceIsX3() ? "X3" : "X4");
@@ -569,78 +568,82 @@ void loop() {
   // Check for any user activity (button press or release) or active background work
   static unsigned long lastActivityTime = halMillis();
 
-  // Handle incoming serial commands,
-  // nb: we use logSerial from logging to avoid deprecation warnings
-  if (logSerial.available() > 0) {
-    String line = logSerial.readStringUntil('\n');
-    if (line.startsWith("CMD:")) {
+  // Handle incoming serial commands over pure ESP-IDF USB-Serial/JTAG.
+  std::string line;
+  if (HalSerial::readLine(line)) {
+    if (line.rfind("CMD:", 0) == 0) {
       // Keep the device awake while a host is driving it via serial commands.
       lastActivityTime = halMillis();
       powerManager.setPowerSaving(false);
-      String cmd = line.substring(4);
-      cmd.trim();
+      std::string cmd = line.substr(4);
+      while (!cmd.empty() && (cmd.back() == ' ' || cmd.back() == '\t' || cmd.back() == '\r')) cmd.pop_back();
+      while (!cmd.empty() && (cmd.front() == ' ' || cmd.front() == '\t')) cmd.erase(cmd.begin());
       if (cmd == "SCREENSHOT") {
         const uint32_t bufferSize = display.getBufferSize();
-        logSerial.printf("SCREENSHOT_START:%d\n", bufferSize);
+        HalSerial::printf("SCREENSHOT_START:%u\n", static_cast<unsigned>(bufferSize));
         uint8_t* buf = display.getFrameBuffer();
-        logSerial.write(buf, bufferSize);
-        logSerial.printf("SCREENSHOT_END\n");
+        HalSerial::write(buf, bufferSize);
+        HalSerial::printf("SCREENSHOT_END\n");
       } else if (cmd == "NEXT") {
         mappedInputManager.injectPageForward();
-        logSerial.printf("KEY_OK:NEXT\n");
+        HalSerial::printf("KEY_OK:NEXT\n");
       } else if (cmd == "PREV") {
         mappedInputManager.injectPageBack();
-        logSerial.printf("KEY_OK:PREV\n");
+        HalSerial::printf("KEY_OK:PREV\n");
       } else if (cmd == "HOME") {
         activityManager.goHome();
-        logSerial.printf("HOME_OK\n");
+        HalSerial::printf("HOME_OK\n");
       } else if (cmd == "MEM") {
-        logSerial.printf("MEM:%d,%d,%d\n", halFreeHeap(), halMinFreeHeap(), halMaxAllocHeap());
-      } else if (cmd.startsWith("OPEN ")) {
-        String path = cmd.substring(5);
-        path.trim();
-        if (!path.isEmpty()) {
-          activityManager.goToReader(std::string(path.c_str()));
-          logSerial.printf("OPEN_OK:%s\n", path.c_str());
+        HalSerial::printf("MEM:%u,%u,%u\n", static_cast<unsigned>(halFreeHeap()),
+                          static_cast<unsigned>(halMinFreeHeap()), static_cast<unsigned>(halMaxAllocHeap()));
+      } else if (cmd.rfind("OPEN ", 0) == 0) {
+        std::string path = cmd.substr(5);
+        while (!path.empty() && (path.back() == ' ' || path.back() == '\t')) path.pop_back();
+        while (!path.empty() && (path.front() == ' ' || path.front() == '\t')) path.erase(path.begin());
+        if (!path.empty()) {
+          activityManager.goToReader(path);
+          HalSerial::printf("OPEN_OK:%s\n", path.c_str());
         }
-      } else if (cmd.startsWith("CAT ")) {
-        String path = cmd.substring(4);
-        path.trim();
-        if (!path.isEmpty()) {
+      } else if (cmd.rfind("CAT ", 0) == 0) {
+        std::string path = cmd.substr(4);
+        while (!path.empty() && (path.back() == ' ' || path.back() == '\t')) path.pop_back();
+        while (!path.empty() && (path.front() == ' ' || path.front() == '\t')) path.erase(path.begin());
+        if (!path.empty()) {
           FsFile f;
           if (!Storage.openFileForRead("HIL", path.c_str(), f)) {
-            logSerial.println("CAT_ERR:NOT_FOUND");
+            HalSerial::println("CAT_ERR:NOT_FOUND");
           } else {
-            logSerial.println("CAT_START");
+            HalSerial::println("CAT_START");
             uint8_t buffer[256];
             size_t remaining = 8192;
             while (remaining > 0) {
               const int toRead = static_cast<int>(std::min<size_t>(remaining, sizeof(buffer)));
               const int read = f.read(buffer, toRead);
               if (read <= 0) break;
-              logSerial.write(buffer, static_cast<size_t>(read));
+              HalSerial::write(buffer, static_cast<size_t>(read));
               remaining -= static_cast<size_t>(read);
             }
-            logSerial.println();
-            logSerial.println("CAT_END");
+            HalSerial::println();
+            HalSerial::println("CAT_END");
           }
         }
-      } else if (cmd == "LS" || cmd.startsWith("LS ")) {
-        String dir = cmd.startsWith("LS ") ? cmd.substring(3) : String("/");
-        dir.trim();
-        if (dir.isEmpty()) dir = "/";
-        logSerial.printf("LS_START\n");
+      } else if (cmd == "LS" || cmd.rfind("LS ", 0) == 0) {
+        std::string dir = (cmd.rfind("LS ", 0) == 0) ? cmd.substr(3) : "/";
+        while (!dir.empty() && (dir.back() == ' ' || dir.back() == '\t')) dir.pop_back();
+        while (!dir.empty() && (dir.front() == ' ' || dir.front() == '\t')) dir.erase(dir.begin());
+        if (dir.empty()) dir = "/";
+        HalSerial::printf("LS_START\n");
         auto dirHandle = Storage.open(dir.c_str());
         if (dirHandle && dirHandle.isDirectory()) {
           char name[256];
           for (auto entry = dirHandle.openNextFile(); entry; entry = dirHandle.openNextFile()) {
             if (entry.getName(name, sizeof(name)) > 0) {
-              logSerial.printf("%s%s\n", name, entry.isDirectory() ? "/" : "");
+              HalSerial::printf("%s%s\n", name, entry.isDirectory() ? "/" : "");
             }
             entry.close();
           }
         }
-        logSerial.printf("LS_END\n");
+        HalSerial::printf("LS_END\n");
       }
     }
   }
