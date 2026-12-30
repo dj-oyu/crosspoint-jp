@@ -6,10 +6,12 @@
 #include <GfxRenderer.h>
 #include <HalStorage.h>
 #include <I18n.h>
+#include <ScratchArena.h>
 #include <Serialization.h>
 #include <Utf8.h>
 
 #include <algorithm>
+#include <cstring>
 
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
@@ -205,16 +207,37 @@ bool TxtReaderActivity::loadPageAtOffset(size_t offset, std::vector<DisplayLine>
     return false;
   }
 
-  // Read a chunk from file
+  // Read a chunk from file. The Scope rewinds the scratch arena (chunk
+  // buffer + prefix scratch + arena-backed `boundaries`) on every return.
+  ScratchArena::Scope scope(globalScratchArena());
   size_t chunkSize = std::min(CHUNK_SIZE, fileSize - offset);
-  auto* buffer = static_cast<uint8_t*>(malloc(chunkSize + 1));
+  uint8_t* buffer = globalScratchArena().isInitialized()
+                         ? static_cast<uint8_t*>(globalScratchArena().alloc(chunkSize + 1))
+                         : nullptr;
+  const bool bufferFromArena = buffer != nullptr;
   if (!buffer) {
-    LOG_ERR("TRS", "Failed to allocate %zu bytes", chunkSize);
-    return false;
+    buffer = static_cast<uint8_t*>(malloc(chunkSize + 1));
+    if (!buffer) {
+      LOG_ERR("TRS", "Failed to allocate %zu bytes", chunkSize);
+      return false;
+    }
+  }
+
+  // Reusable scratch for NUL-terminating line prefixes in the binary
+  // search below (avoids line.substr() heap copies on every probe).
+  char* prefixScratch = globalScratchArena().allocArray<char>(chunkSize + 1);
+  const bool scratchFromArena = prefixScratch != nullptr;
+  if (!prefixScratch) {
+    prefixScratch = static_cast<char*>(malloc(chunkSize + 1));
   }
 
   if (!txt->readContent(buffer, offset, chunkSize)) {
-    free(buffer);
+    if (!bufferFromArena) {
+      free(buffer);
+    }
+    if (!scratchFromArena) {
+      free(prefixScratch);
+    }
     return false;
   }
   buffer[chunkSize] = '\0';
@@ -290,7 +313,8 @@ bool TxtReaderActivity::loadPageAtOffset(size_t offset, std::vector<DisplayLine>
 
       // Find break point via binary search over UTF-8 codepoint boundaries
       // (O(log N) getTextWidth calls instead of the previous O(N^2) scan).
-      std::vector<size_t> boundaries;
+      std::vector<size_t, ArenaAllocator<size_t>> boundaries(
+          ArenaAllocator<size_t>(globalScratchArena().isInitialized() ? &globalScratchArena() : nullptr));
       boundaries.reserve(line.size());
       for (size_t i = 0; i < line.size();) {
         const auto lead = static_cast<unsigned char>(line[i]);
@@ -322,7 +346,12 @@ bool TxtReaderActivity::loadPageAtOffset(size_t offset, std::vector<DisplayLine>
         size_t hi = boundaries.size() - 1;
         while (lo <= hi) {
           const size_t mid = lo + (hi - lo) / 2;
-          if (renderer.getTextAdvanceX(cachedFontId, line.substr(0, boundaries[mid]).c_str(), lineStyle) <= effectiveWidth) {
+          if (prefixScratch) {
+            std::memcpy(prefixScratch, line.data(), boundaries[mid]);
+            prefixScratch[boundaries[mid]] = '\0';
+          }
+          if (renderer.getTextAdvanceX(cachedFontId, prefixScratch ? prefixScratch : line.substr(0, boundaries[mid]).c_str(),
+                                        lineStyle) <= effectiveWidth) {
             best = mid;
             if (mid == boundaries.size() - 1) break;
             lo = mid + 1;
@@ -387,7 +416,12 @@ bool TxtReaderActivity::loadPageAtOffset(size_t offset, std::vector<DisplayLine>
     nextOffset = fileSize;
   }
 
-  free(buffer);
+  if (!bufferFromArena) {
+    free(buffer);
+  }
+  if (!scratchFromArena) {
+    free(prefixScratch);
+  }
 
   return !outLines.empty();
 }

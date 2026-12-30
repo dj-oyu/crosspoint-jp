@@ -6,6 +6,7 @@
 #include <HalGPIO.h>
 #include <Logging.h>
 #include <SdCardFont.h>
+#include <ScratchArena.h>
 #include <Utf8.h>
 
 #include <algorithm>
@@ -2449,6 +2450,11 @@ void GfxRenderer::displayGrayBuffer(const bool turnOffScreen, const bool darkMod
 }
 
 void GfxRenderer::freeBwBufferChunks() {
+  if (bwArenaBuffer) {
+    bwArenaBuffer = nullptr;
+    globalScratchArena().rewind(bwArenaMark);
+    return;
+  }
   for (auto& bwBufferChunk : bwBufferChunks) {
     if (bwBufferChunk) {
       free(bwBufferChunk);
@@ -2464,6 +2470,19 @@ void GfxRenderer::freeBwBufferChunks() {
  * Returns true if buffer was stored successfully, false if allocation failed.
  */
 bool GfxRenderer::storeBwBuffer() {
+  // Fast path: borrow one contiguous slice from the scratch arena (it is
+  // empty at this point, since display phases are mutually exclusive).
+  if (frameBuffer && globalScratchArena().isInitialized() && globalScratchArena().used() == 0 &&
+      globalScratchArena().remaining() >= frameBufferSize) {
+    const size_t mark = globalScratchArena().mark();
+    if (uint8_t* arenaBuffer = static_cast<uint8_t*>(globalScratchArena().alloc(frameBufferSize))) {
+      memcpy(arenaBuffer, frameBuffer, frameBufferSize);
+      bwArenaBuffer = arenaBuffer;
+      bwArenaMark = mark;
+      LOG_DBG("GFX", "Stored BW buffer in ScratchArena (%zu bytes)", frameBufferSize);
+      return true;
+    }
+  }
   // Allocate and copy each chunk
   for (size_t i = 0; i < bwBufferChunks.size(); i++) {
     // Check if any chunks are already allocated
@@ -2497,6 +2516,16 @@ bool GfxRenderer::storeBwBuffer() {
  * Uses chunked restoration to match chunked storage.
  */
 void GfxRenderer::restoreBwBuffer() {
+  if (bwArenaBuffer) {
+    if (frameBuffer) {
+      memcpy(frameBuffer, bwArenaBuffer, frameBufferSize);
+    }
+    display.cleanupGrayscaleBuffers(frameBuffer);
+    bwArenaBuffer = nullptr;
+    globalScratchArena().rewind(bwArenaMark);
+    LOG_DBG("GFX", "Restored BW buffer from ScratchArena");
+    return;
+  }
   // Check if all chunks are allocated
   bool missingChunks = false;
   for (const auto& bwBufferChunk : bwBufferChunks) {

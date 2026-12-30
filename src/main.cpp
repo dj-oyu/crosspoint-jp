@@ -13,6 +13,7 @@
 #include <HalTiltSensor.h>
 #include <I18n.h>
 #include <Logging.h>
+#include <ScratchArena.h>
 #include <SPI.h>
 #include <Wire.h>
 #include <builtinFonts/all.h>
@@ -445,6 +446,15 @@ void setup() {
   LOG_INF("BOOT", "Running %s, ota state %s", ota_rollback::runningPartitionLabel(), ota_rollback::bootStateName());
 
   setupDisplayAndFonts();
+
+  // Single 50 KB scratch arena (48 KB BW framebuffer + 2 KB headroom),
+  // allocated once at boot so hot paths never fragment the heap.
+  if (globalScratchArena().init(50000)) {
+    LOG_INF("MAIN", "ScratchArena capacity=%zu remaining=%zu freeHeap=%d", globalScratchArena().capacity(),
+            globalScratchArena().remaining(), ESP.getFreeHeap());
+  } else {
+    LOG_ERR("MAIN", "ScratchArena init failed");
+  }
 
 #ifdef GRAYSCALE_TEST_MODE
   activityManager.replaceActivity(std::make_unique<GrayscaleTestActivity>(renderer, mappedInputManager));
