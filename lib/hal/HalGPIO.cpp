@@ -2,10 +2,11 @@
 #include <HalSys.h>
 #include <HalGPIO.h>
 #include <Logging.h>
-#include <Preferences.h>
 #include <SPI.h>
 #include <Wire.h>
 #include <XteinkDetect.h>
+#include <driver/gpio.h>
+#include <nvs.h>
 #include <driver/gpio.h>
 #include <esp_sleep.h>
 
@@ -113,8 +114,10 @@ X3ProbeResult runX3ProbePass() {
   result.qmi8658 = probeQMI8658Signature();
 
   Wire.end();
-  pinMode(20, INPUT);
-  pinMode(0, INPUT);
+  gpio_set_direction(static_cast<gpio_num_t>(20), GPIO_MODE_INPUT);
+  gpio_set_pull_mode(static_cast<gpio_num_t>(20), GPIO_FLOATING);
+  gpio_set_direction(static_cast<gpio_num_t>(0), GPIO_MODE_INPUT);
+  gpio_set_pull_mode(static_cast<gpio_num_t>(0), GPIO_FLOATING);
   return result;
 }
 
@@ -128,25 +131,28 @@ constexpr char NVS_KEY_DEV_CACHED[] = "dev_det";    // 0=unknown, 1=x4, 2=x3
 enum class NvsDeviceValue : uint8_t { Unknown = 0, X4 = 1, X3 = 2 };
 
 NvsDeviceValue readNvsDeviceValue(const char* key, NvsDeviceValue defaultValue) {
-  Preferences prefs;
-  if (!prefs.begin(HW_NAMESPACE, true)) {
+  nvs_handle_t handle = 0;
+  if (nvs_open(HW_NAMESPACE, NVS_READONLY, &handle) != ESP_OK) {
     return defaultValue;
   }
-  const uint8_t raw = prefs.getUChar(key, static_cast<uint8_t>(defaultValue));
-  prefs.end();
-  if (raw > static_cast<uint8_t>(NvsDeviceValue::X3)) {
+  uint8_t raw = static_cast<uint8_t>(defaultValue);
+  const esp_err_t err = nvs_get_u8(handle, key, &raw);
+  nvs_close(handle);
+  if (err != ESP_OK || raw > static_cast<uint8_t>(NvsDeviceValue::X3)) {
     return defaultValue;
   }
   return static_cast<NvsDeviceValue>(raw);
 }
 
 void writeNvsDeviceValue(const char* key, NvsDeviceValue value) {
-  Preferences prefs;
-  if (!prefs.begin(HW_NAMESPACE, false)) {
+  nvs_handle_t handle = 0;
+  if (nvs_open(HW_NAMESPACE, NVS_READWRITE, &handle) != ESP_OK) {
     return;
   }
-  prefs.putUChar(key, static_cast<uint8_t>(value));
-  prefs.end();
+  if (nvs_set_u8(handle, key, static_cast<uint8_t>(value)) == ESP_OK) {
+    nvs_commit(handle);
+  }
+  nvs_close(handle);
 }
 
 HalGPIO::DeviceType nvsToDeviceType(NvsDeviceValue value) {
@@ -222,13 +228,14 @@ void HalGPIO::begin() {
     // ground truth. (The SDK reads this too, but only Serial.printf()s it, and
     // serial is not up yet at this point.)
     {
-      Preferences prefs;
-      if (prefs.begin("hw_calib", true)) {
-        if (prefs.isKey("screenType")) {
+      nvs_handle_t handle = 0;
+      if (nvs_open("hw_calib", NVS_READONLY, &handle) == ESP_OK) {
+        uint8_t st = 0;
+        if (nvs_get_u8(handle, "screenType", &st) == ESP_OK) {
           _oemScreenTypeSet = true;
-          _oemScreenType = prefs.getUChar("screenType", 0);
+          _oemScreenType = st;
         }
-        prefs.end();
+        nvs_close(handle);
       }
     }
 
@@ -249,15 +256,17 @@ void HalGPIO::begin() {
     // display.begin() is seconds away (SD init, settings load, font scan),
     // and a floating reset input burns current and risks a spurious reset.
     // Keep RST actively driven HIGH until then, as the old in-tree probe did.
-    pinMode(EPD_RST, OUTPUT);
-    digitalWrite(EPD_RST, HIGH);
+    gpio_set_direction(static_cast<gpio_num_t>(EPD_RST), GPIO_MODE_OUTPUT);
+    gpio_set_level(static_cast<gpio_num_t>(EPD_RST), 1);
   }
 
   SPI.begin(EPD_SCLK, SPI_MISO, EPD_MOSI, EPD_CS);
 
   if (deviceIsX4()) {
-    pinMode(BAT_GPIO0, INPUT);
-    pinMode(UART0_RXD, INPUT);
+    gpio_set_direction(static_cast<gpio_num_t>(BAT_GPIO0), GPIO_MODE_INPUT);
+    gpio_set_pull_mode(static_cast<gpio_num_t>(BAT_GPIO0), GPIO_FLOATING);
+    gpio_set_direction(static_cast<gpio_num_t>(UART0_RXD), GPIO_MODE_INPUT);
+    gpio_set_pull_mode(static_cast<gpio_num_t>(UART0_RXD), GPIO_FLOATING);
   }
 
   // Last: the new InputManager reads BoardConfig::ACTIVE in begin(), so it
@@ -423,7 +432,7 @@ bool HalGPIO::isUsbConnected() const {
     return false;
   }
   // U0RXD/GPIO20 reads HIGH when USB is connected
-  return digitalRead(UART0_RXD) == HIGH;
+  return gpio_get_level(static_cast<gpio_num_t>(UART0_RXD)) == 1;
 }
 
 HalGPIO::WakeupReason HalGPIO::getWakeupReason() const {

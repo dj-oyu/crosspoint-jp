@@ -194,6 +194,10 @@ static void testBase64Decode() {
   assert(!obfuscation::decodeBase64("a===", 4, out));
   assert(!obfuscation::decodeBase64("a", 1, out));
   assert(!obfuscation::decodeBase64("a=b=", 4, out));
+  assert(obfuscation::encodeBase64("") == "");
+  assert(obfuscation::encodeBase64("h") == "aA==");
+  assert(obfuscation::encodeBase64("hello") == "aGVsbG8=");
+  assert(obfuscation::encodeBase64("test123") == "dGVzdDEyMw==");
 }
 
 int main() {

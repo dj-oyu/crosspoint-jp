@@ -3,6 +3,7 @@
 #include <Logging.h>
 #include <HalSys.h>
 #include <EspWifi.h>
+#include <driver/gpio.h>
 #include <esp_sleep.h>
 
 #include <cassert>
@@ -19,7 +20,8 @@ void HalPowerManager::begin() {
     Wire.setTimeOut(4);
     _batteryUseI2C = true;
   } else {
-    pinMode(BAT_GPIO0, INPUT);
+    gpio_set_direction(static_cast<gpio_num_t>(BAT_GPIO0), GPIO_MODE_INPUT);
+    gpio_set_pull_mode(static_cast<gpio_num_t>(BAT_GPIO0), GPIO_FLOATING);
   }
   normalFreq = getCpuFrequencyMhz();
   modeMutex = xSemaphoreCreateMutex();
@@ -79,7 +81,8 @@ void HalPowerManager::startDeepSleep(HalGPIO& gpio, bool useFullPowerOff) const 
   }
   esp_sleep_config_gpio_isolate();
   gpio_deep_sleep_hold_en();
-  pinMode(InputManager::POWER_BUTTON_PIN, INPUT_PULLUP);
+  gpio_set_direction(static_cast<gpio_num_t>(InputManager::POWER_BUTTON_PIN), GPIO_MODE_INPUT);
+  gpio_set_pull_mode(static_cast<gpio_num_t>(InputManager::POWER_BUTTON_PIN), GPIO_PULLUP_ONLY);
   esp_deep_sleep_enable_gpio_wakeup(1ULL << InputManager::POWER_BUTTON_PIN, ESP_GPIO_WAKEUP_GPIO_LOW);
   // Enter Deep Sleep
   esp_deep_sleep_start();
