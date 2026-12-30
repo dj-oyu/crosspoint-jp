@@ -39,6 +39,7 @@
 #include "html/HomePageHtml.generated.h"
 #include "html/SettingsPageHtml.generated.h"
 #include "html/SleepPageHtml.generated.h"
+#include "html/js/aozoraWasm.generated.h"
 #include "html/js/aozora_epubJs.generated.h"
 #include "html/js/jszip_minJs.generated.h"
 
@@ -337,6 +338,7 @@ void CrossPointWebServer::begin() {
       {"/files", HTTP_GET, &bindRoute<CrossPointWebServer, &CrossPointWebServer::handleFileList>},
       {"/js/jszip.min.js", HTTP_GET, &bindRoute<CrossPointWebServer, &CrossPointWebServer::handleJszip>},
       {"/js/aozora-epub.js", HTTP_GET, &bindRoute<CrossPointWebServer, &CrossPointWebServer::handleAozoraEpubJs>},
+      {"/js/aozora.wasm", HTTP_GET, &bindRoute<CrossPointWebServer, &CrossPointWebServer::handleAozoraWasm>},
       {"/api/status", HTTP_GET, &bindRoute<CrossPointWebServer, &CrossPointWebServer::handleStatus>},
       {"/api/files", HTTP_GET, &bindRoute<CrossPointWebServer, &CrossPointWebServer::handleFileListData>},
       {"/download", HTTP_GET, &bindRoute<CrossPointWebServer, &CrossPointWebServer::handleDownload>},
@@ -558,6 +560,12 @@ void CrossPointWebServer::handleAozoraEpubJs() const {
   server->sendHeader("Content-Encoding", "gzip");
   server->send_P(200, "application/javascript", aozora_epubJs, aozora_epubJsCompressedSize);
   LOG_DBG("WEB", "Served aozora-epub.js");
+}
+
+void CrossPointWebServer::handleAozoraWasm() const {
+  server->sendHeader("Content-Encoding", "gzip");
+  server->send_P(200, "application/wasm", aozoraWasm, aozoraWasmCompressedSize);
+  LOG_DBG("WEB", "Served aozora.wasm");
 }
 
 void CrossPointWebServer::handleNotFound() const {

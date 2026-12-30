@@ -86,6 +86,7 @@ class CrossPointWebServer {
   void handleRoot() const;
   void handleJszip() const;
   void handleAozoraEpubJs() const;
+  void handleAozoraWasm() const;
   void handleNotFound() const;
   void handleStatus() const;
   void handleFileList() const;

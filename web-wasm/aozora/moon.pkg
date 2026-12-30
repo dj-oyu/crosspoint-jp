@@ -1,0 +1,7 @@
+options(
+  link: {
+    "wasm-gc": {
+      "exports": ["in_alloc", "in_set", "convert_run", "out_get"],
+    },
+  },
+)

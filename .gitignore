@@ -34,3 +34,7 @@ lib/EpdFont/scripts/output/
 /managed_components/
 /dependencies.lock
 /.dummy/
+
+# MoonBit Wasm build artifacts
+web-wasm/**/_build/
+
