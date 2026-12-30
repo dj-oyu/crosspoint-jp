@@ -838,8 +838,7 @@ void CrossPointWebServer::handleUpload(UploadState& state) const {
     // arena): handleGetSettings() rewinds its own allocation on top
     // of this buffer cleanly, and uploads never run concurrently.
     // Falls back to unbuffered writes if the arena lacks 32 KB.
-    httpUploadWriter.reset();
-    httpArenaMark = kNoArenaMark;
+    releaseUploadArenaBuffer(httpUploadWriter, httpArenaMark);
     acquireUploadArenaBuffer(httpUploadWriter, httpArenaMark, /*requireEmpty=*/true);
 
     LOG_DBG("WEB", "[UPLOAD] File created successfully: %s", filePath.c_str());
@@ -1711,8 +1710,7 @@ void CrossPointWebServer::onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* 
           // Borrow a 32 KB coalescing buffer from globalScratchArena()
           // for this upload (unbuffered fallback if < 32 KB remains).
           // The remaining ~15 KB stays available for handleGetSettings().
-          wsUploadWriter.reset();
-          wsArenaMark = kNoArenaMark;
+          releaseUploadArenaBuffer(wsUploadWriter, wsArenaMark);
           acquireUploadArenaBuffer(wsUploadWriter, wsArenaMark, /*requireEmpty=*/false);
 
           wsUploadClientNum = num;
@@ -1762,8 +1760,14 @@ void CrossPointWebServer::onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* 
       if (wsUploadReceived >= wsUploadSize) {
         // Flush any remaining buffered bytes before closing, then
         // rewind the arena mark so the 32 KB buffer is returned.
-        auto flushFn = [](const uint8_t* data, size_t len) -> size_t { return wsUploadFile.write(data, len); };
-        wsUploadWriter.flush(flushFn);
+        esp_task_wdt_reset();
+        const bool flushOk = wsUploadWriter.flush(flushFn);
+        esp_task_wdt_reset();
+        if (!flushOk) {
+          abortWsUpload("WS");
+          wsServer->sendTXT(num, "ERROR:Write failed - disk full?");
+          return;
+        }
         releaseUploadArenaBuffer(wsUploadWriter, wsArenaMark);
         wsUploadFile.close();
         wsUploadInProgress = false;

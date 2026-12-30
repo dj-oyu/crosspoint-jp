@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 
 class BufferedFileWriter {
@@ -26,7 +27,8 @@ class BufferedFileWriter {
     used = 0;
   }
 
-  bool write(const uint8_t* data, size_t len, FlushFn flush) {
+  template <typename Fn>
+  bool write(const uint8_t* data, size_t len, Fn&& flush) {
     if (len == 0 || !data) {
       return true;
     }
@@ -44,9 +46,7 @@ class BufferedFileWriter {
       if (len <= space) {
         // Fits in the remaining space: copy and flush only if the
         // buffer is now exactly full.
-        for (size_t i = 0; i < len; ++i) {
-          buf[used + i] = data[i];
-        }
+        std::memcpy(buf + used, data, len);
         used += len;
         data = nullptr;
         len = 0;
@@ -58,9 +58,7 @@ class BufferedFileWriter {
       // Chunk does not fit: fill the buffer, flush it, then loop to
       // handle the remainder (oversized chunks are flushed in
       // capacity-sized chunks).
-      for (size_t i = 0; i < space; ++i) {
-        buf[used + i] = data[i];
-      }
+      std::memcpy(buf + used, data, space);
       used += space;
       data += space;
       len -= space;
@@ -72,7 +70,10 @@ class BufferedFileWriter {
   }
 
   // Write any remaining buffered bytes and reset used to 0.
-  bool flush(FlushFn flush) { return flushBuffered(flush); }
+  template <typename Fn>
+  bool flush(Fn&& flushFn) {
+    return flushBuffered(flushFn);
+  }
 
   // Drop buffered state without flushing (abort / error cleanup).
   void reset() {
@@ -82,16 +83,18 @@ class BufferedFileWriter {
   }
 
  private:
-  bool flushDirect(FlushFn& flush, const uint8_t* data, size_t len) {
-    return flush(data, len) == len;
+  template <typename Fn>
+  bool flushDirect(Fn& flushFn, const uint8_t* data, size_t len) {
+    return flushFn(data, len) == len;
   }
 
-  bool flushBuffered(FlushFn flush) {
+  template <typename Fn>
+  bool flushBuffered(Fn& flushFn) {
     if (used == 0) {
       return true;
     }
     const size_t n = used;
-    const bool ok = flush(buf, n) == n;
+    const bool ok = flushFn(buf, n) == n;
     used = 0;
     return ok;
   }
