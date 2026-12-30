@@ -1,7 +1,7 @@
 #pragma once
 
 #include <HalStorage.h>
-#include <WebServer.h>
+#include "EspHttpServer.h"
 #include <esp_http_server.h>
 #include <freertos/semphr.h>
 
@@ -65,7 +65,7 @@ class CrossPointWebServer {
   uint16_t getPort() const { return port; }
 
  private:
-  std::unique_ptr<WebServer> server = nullptr;
+  std::unique_ptr<EspHttpServer> server = nullptr;
   httpd_handle_t wsServer = nullptr;
   bool running = false;
   bool apMode = false;  // true when running in AP mode, false for STA mode

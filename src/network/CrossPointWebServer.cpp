@@ -296,7 +296,7 @@ void CrossPointWebServer::begin() {
   LOG_DBG("WEB", "Network mode: %s", apMode ? "AP" : "STA");
 
   LOG_DBG("WEB", "Creating web server on port %d...", port);
-  server.reset(new WebServer(port));
+  server.reset(new EspHttpServer(port));
 
   // Disable WiFi sleep to improve responsiveness and prevent 'unreachable' errors.
   // This is critical for reliable web server operation on ESP32.
@@ -560,7 +560,7 @@ CrossPointWebServer::WsUploadStatus CrossPointWebServer::getWsUploadStatus() con
   return status;
 }
 
-static void sendHtmlContent(WebServer* server, const char* data, size_t len) {
+static void sendHtmlContent(EspHttpServer* server, const char* data, size_t len) {
   server->sendHeader("Content-Encoding", "gzip");
   server->send_P(200, "text/html", data, len);
 }
@@ -629,7 +629,7 @@ void CrossPointWebServer::scanFiles(const char* path, const std::function<void(c
       LOG_DBG("WEB", "Skipping file entry with invalid name in: %s", path);
       file.close();
       yield();
-      esp_task_wdt_reset();
+      if (esp_task_wdt_status(nullptr) == ESP_OK) esp_task_wdt_reset();
       file = root.openNextFile();
       continue;
     }
@@ -649,7 +649,7 @@ void CrossPointWebServer::scanFiles(const char* path, const std::function<void(c
 
     file.close();
     yield();               // Yield to allow WiFi and other tasks to process during long scans
-    esp_task_wdt_reset();  // Reset watchdog to prevent timeout on large directories
+    if (esp_task_wdt_status(nullptr) == ESP_OK) esp_task_wdt_reset();  // Reset watchdog to prevent timeout on large directories
     file = root.openNextFile();
   }
   root.close();
@@ -769,7 +769,7 @@ void CrossPointWebServer::handleDownload() const {
   server->sendHeader("Content-Disposition", "attachment; filename=\"" + filename + "\"");
   server->send(200, contentType.c_str(), "");
 
-  NetworkClient client = server->client();
+  auto client = server->client();
   const size_t chunkSize = 4096;
   uint8_t buffer[chunkSize];
 
@@ -780,7 +780,7 @@ void CrossPointWebServer::handleDownload() const {
     size_t bytesRead = static_cast<size_t>(result);
     size_t totalWritten = 0;
     while (totalWritten < bytesRead) {
-      esp_task_wdt_reset();
+      if (esp_task_wdt_status(nullptr) == ESP_OK) esp_task_wdt_reset();
       size_t wrote = client.write(buffer + totalWritten, bytesRead - totalWritten);
       if (wrote == 0) {
         downloadOk = false;
@@ -802,14 +802,14 @@ static bool flushUploadBuffer(CrossPointWebServer::UploadState& state) {
   if (httpUploadWriter.used == 0 || !state.file) {
     return true;
   }
-  esp_task_wdt_reset();  // Reset watchdog before potentially slow SD write
+  if (esp_task_wdt_status(nullptr) == ESP_OK) esp_task_wdt_reset();  // Reset watchdog before potentially slow SD write
   const unsigned long writeStart = millis();
   const bool ok = httpUploadWriter.flush([&state](const uint8_t* data, size_t len) {
     return state.file.write(data, len);
   });
   totalWriteTime += millis() - writeStart;
   writeCount++;
-  esp_task_wdt_reset();  // Reset watchdog after SD write
+  if (esp_task_wdt_status(nullptr) == ESP_OK) esp_task_wdt_reset();  // Reset watchdog after SD write
   state.bufferPos = httpUploadWriter.used;
   if (!ok) {
     LOG_DBG("WEB", "[UPLOAD] Buffer flush failed (short write)");
@@ -821,7 +821,7 @@ void CrossPointWebServer::handleUpload(UploadState& state) const {
   static size_t lastLoggedSize = 0;
 
   // Reset watchdog at start of every upload callback - HTTP parsing can be slow
-  esp_task_wdt_reset();
+  if (esp_task_wdt_status(nullptr) == ESP_OK) esp_task_wdt_reset();
 
   // Safety check: ensure server is still valid
   if (!running || !server) {
@@ -833,7 +833,7 @@ void CrossPointWebServer::handleUpload(UploadState& state) const {
 
   if (upload.status == UPLOAD_FILE_START) {
     // Reset watchdog - this is the critical 1% crash point
-    esp_task_wdt_reset();
+    if (esp_task_wdt_status(nullptr) == ESP_OK) esp_task_wdt_reset();
 
     state.fileName = upload.filename;
     state.size = 0;
@@ -871,21 +871,21 @@ void CrossPointWebServer::handleUpload(UploadState& state) const {
     filePath += state.fileName;
 
     // Check if file already exists - SD operations can be slow
-    esp_task_wdt_reset();
+    if (esp_task_wdt_status(nullptr) == ESP_OK) esp_task_wdt_reset();
     if (Storage.exists(filePath.c_str())) {
       LOG_DBG("WEB", "[UPLOAD] Overwriting existing file: %s", filePath.c_str());
-      esp_task_wdt_reset();
+      if (esp_task_wdt_status(nullptr) == ESP_OK) esp_task_wdt_reset();
       Storage.remove(filePath.c_str());
     }
 
     // Open file for writing - this can be slow due to FAT cluster allocation
-    esp_task_wdt_reset();
+    if (esp_task_wdt_status(nullptr) == ESP_OK) esp_task_wdt_reset();
     if (!Storage.openFileForWrite("WEB", filePath, state.file)) {
       state.error = "Failed to create file on SD card";
       LOG_DBG("WEB", "[UPLOAD] FAILED to create file: %s", filePath.c_str());
       return;
     }
-    esp_task_wdt_reset();
+    if (esp_task_wdt_status(nullptr) == ESP_OK) esp_task_wdt_reset();
 
     // Borrow a 32 KB coalescing buffer from globalScratchArena() for
     // this upload. Only allocate when the arena is empty (LIFO bump
@@ -901,12 +901,12 @@ void CrossPointWebServer::handleUpload(UploadState& state) const {
       // Coalesce incoming data through the 32 KB arena-backed buffered
       // writer (unbuffered fallback if the arena was unavailable).
       auto flushFn = [&state](const uint8_t* data, size_t len) -> size_t {
-        esp_task_wdt_reset();  // Reset watchdog before potentially slow SD write
+        if (esp_task_wdt_status(nullptr) == ESP_OK) esp_task_wdt_reset();  // Reset watchdog before potentially slow SD write
         const unsigned long writeStart = millis();
         const size_t written = state.file.write(data, len);
         totalWriteTime += millis() - writeStart;
         writeCount++;
-        esp_task_wdt_reset();  // Reset watchdog after SD write
+        if (esp_task_wdt_status(nullptr) == ESP_OK) esp_task_wdt_reset();  // Reset watchdog after SD write
         return written;
       };
       if (!httpUploadWriter.write(upload.buf, upload.currentSize, flushFn)) {
@@ -1979,7 +1979,7 @@ void CrossPointWebServer::handleSleepImageList() const {
       }
       file.close();
       yield();
-      esp_task_wdt_reset();
+      if (esp_task_wdt_status(nullptr) == ESP_OK) esp_task_wdt_reset();
       file = dir.openNextFile();
     }
     dir.close();
@@ -2020,7 +2020,7 @@ void CrossPointWebServer::handleSleepThumbnail() const {
     const size_t bytesRead = file.read(buf, sizeof(buf));
     if (bytesRead == 0) break;
     server->client().write(buf, bytesRead);
-    esp_task_wdt_reset();
+    if (esp_task_wdt_status(nullptr) == ESP_OK) esp_task_wdt_reset();
   }
   file.close();
 }
@@ -2074,7 +2074,7 @@ void CrossPointWebServer::handleWifiScan() const {
 
   int n = WIFI_SCAN_RUNNING;
   while (n == WIFI_SCAN_RUNNING && (millis() - scanStart) < SCAN_TIMEOUT_MS) {
-    esp_task_wdt_reset();
+    if (esp_task_wdt_status(nullptr) == ESP_OK) esp_task_wdt_reset();
     delay(20);
     n = WiFi.scanComplete();
   }
