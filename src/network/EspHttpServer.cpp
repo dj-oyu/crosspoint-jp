@@ -2,9 +2,10 @@
 
 #include <algorithm>
 #include <cstring>
+#include <new>
 
 namespace {
-constexpr size_t kBodyChunkSize = 2048;
+constexpr size_t kBodyChunkSize = 1024;
 constexpr size_t kMaxPlainBody = 16384;
 }  // namespace
 
@@ -164,7 +165,10 @@ void EspHttpServer::send(int code, const char* contentType, const String& conten
     }
     return;
   }
-  if (contentLengthSet_ && contentLength_ != CONTENT_LENGTH_UNKNOWN) {
+  // httpd_resp_send() automatically emits Content-Length; setting it manually
+  // via httpd_resp_set_hdr() produces a duplicate Content-Length header that
+  // strict HTTP/1.1 clients reject. Only add it explicitly for HEAD requests.
+  if (method_ == HTTP_HEAD && contentLengthSet_ && contentLength_ != CONTENT_LENGTH_UNKNOWN) {
     httpd_resp_set_hdr(req_, "Content-Length", contentLengthStr_.c_str());
   }
   httpd_resp_send(req_, content.c_str(), content.length());
@@ -174,8 +178,6 @@ void EspHttpServer::send(int code, const char* contentType, const String& conten
 void EspHttpServer::send_P(int code, const char* contentType, const char* content, size_t contentLength) {
   if (!req_ || !content) return;
   applyStatusAndType(code, contentType);
-  contentLengthStr_ = String(contentLength);
-  httpd_resp_set_hdr(req_, "Content-Length", contentLengthStr_.c_str());
   httpd_resp_send(req_, content, contentLength);
   responseSent_ = true;
   chunkedMode_ = false;
@@ -283,13 +285,17 @@ void EspHttpServer::dispatch(httpd_req_t* req) {
         upload_.totalSize = contentLen;
         if (matched->uploadHandler) matched->uploadHandler(matched->ctx);
       };
-      char buf[kBodyChunkSize];
+      auto buf = std::unique_ptr<char[]>(new (std::nothrow) char[kBodyChunkSize]);
+      if (!buf) {
+        send(503, "text/plain", "Out of memory");
+        return;
+      }
       size_t remaining = contentLen;
       while (remaining > 0) {
-        const size_t toRead = std::min<size_t>(sizeof(buf), remaining);
-        const int n = httpd_req_recv(req, buf, toRead);
+        const size_t toRead = std::min<size_t>(kBodyChunkSize, remaining);
+        const int n = httpd_req_recv(req, buf.get(), toRead);
         if (n > 0) {
-          parser.feed(buf, static_cast<size_t>(n));
+          parser.feed(buf.get(), static_cast<size_t>(n));
           remaining -= static_cast<size_t>(n);
         } else if (n == HTTPD_SOCK_ERR_TIMEOUT) {
           continue;
@@ -338,16 +344,26 @@ void EspHttpServer::dispatch(httpd_req_t* req) {
         raw.currentSize = 0;
         raw.totalSize = contentLen;
         handler->raw(*this, uri_, raw);
-        char buf[kBodyChunkSize];
+        auto buf = std::unique_ptr<char[]>(new (std::nothrow) char[kBodyChunkSize]);
+        if (!buf) {
+          HTTPRaw abortRaw;
+          abortRaw.status = RAW_ABORTED;
+          abortRaw.buf = nullptr;
+          abortRaw.currentSize = 0;
+          abortRaw.totalSize = contentLen;
+          handler->raw(*this, uri_, abortRaw);
+          send(503, "text/plain", "Out of memory");
+          return;
+        }
         size_t remaining = contentLen;
         bool aborted = false;
         while (remaining > 0) {
-          const size_t toRead = std::min<size_t>(sizeof(buf), remaining);
-          const int n = httpd_req_recv(req, buf, toRead);
+          const size_t toRead = std::min<size_t>(kBodyChunkSize, remaining);
+          const int n = httpd_req_recv(req, buf.get(), toRead);
           if (n > 0) {
             HTTPRaw chunk;
             chunk.status = RAW_WRITE;
-            chunk.buf = reinterpret_cast<const uint8_t*>(buf);
+            chunk.buf = reinterpret_cast<const uint8_t*>(buf.get());
             chunk.currentSize = static_cast<size_t>(n);
             chunk.totalSize = contentLen;
             handler->raw(*this, uri_, chunk);

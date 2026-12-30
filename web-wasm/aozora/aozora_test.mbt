@@ -14,3 +14,35 @@ test "aozora wasm bridge roundtrip" {
   assert_eq(out_get(2), 0x03)
   assert_eq(out_get(3), 0x04)
 }
+
+test "xtc dither 8x2" {
+  // 8x2 image: top row white (255), bottom row black (0)
+  let w = 8
+  let h = 2
+  in_alloc(w * h * 4)
+  for y = 0; y < h; y = y + 1 {
+    let v = if y == 0 { 255 } else { 0 }
+    for x = 0; x < w; x = x + 1 {
+      let p = (y * w + x) * 4
+      in_set(p, v); in_set(p + 1, v); in_set(p + 2, v); in_set(p + 3, 255)
+    }
+  }
+  let n = xtc_dither_run(w, h)
+  assert_eq(n, 2)
+  assert_eq(out_get(0), 0xFF)
+  assert_eq(out_get(1), 0x00)
+}
+
+test "fix svg cover and images" {
+  let cov : Bytes = b"<html><head><title>Cover</title></head><body><svg><image xlink:href=\"cover.jpg\"/></svg></body></html>"
+  in_alloc(cov.length())
+  for i = 0; i < cov.length(); i = i + 1 { in_set(i, cov[i].to_int()) }
+  let n1 = fix_svg_cover_run(cov.length())
+  assert_true(n1 > 100)
+
+  let img : Bytes = b"<body><svg viewBox=\"0 0 100 100\"><image xlink:href=\"img1.jpg\"/></svg></body>"
+  in_alloc(img.length())
+  for i = 0; i < img.length(); i = i + 1 { in_set(i, img[i].to_int()) }
+  let n2 = fix_svg_images_run(img.length())
+  assert_true(n2 > 20)
+}

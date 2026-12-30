@@ -39,8 +39,10 @@
 #include "html/HomePageHtml.generated.h"
 #include "html/SettingsPageHtml.generated.h"
 #include "html/SleepPageHtml.generated.h"
+#include "html/css/filesCss.generated.h"
 #include "html/js/aozoraWasm.generated.h"
 #include "html/js/aozora_epubJs.generated.h"
+#include "html/js/filesJs.generated.h"
 #include "html/js/jszip_minJs.generated.h"
 
 extern GfxRenderer renderer;
@@ -339,6 +341,8 @@ void CrossPointWebServer::begin() {
       {"/js/jszip.min.js", HTTP_GET, &bindRoute<CrossPointWebServer, &CrossPointWebServer::handleJszip>},
       {"/js/aozora-epub.js", HTTP_GET, &bindRoute<CrossPointWebServer, &CrossPointWebServer::handleAozoraEpubJs>},
       {"/js/aozora.wasm", HTTP_GET, &bindRoute<CrossPointWebServer, &CrossPointWebServer::handleAozoraWasm>},
+      {"/css/files.css", HTTP_GET, &bindRoute<CrossPointWebServer, &CrossPointWebServer::handleFilesCss>},
+      {"/js/files.js", HTTP_GET, &bindRoute<CrossPointWebServer, &CrossPointWebServer::handleFilesJs>},
       {"/api/status", HTTP_GET, &bindRoute<CrossPointWebServer, &CrossPointWebServer::handleStatus>},
       {"/api/files", HTTP_GET, &bindRoute<CrossPointWebServer, &CrossPointWebServer::handleFileListData>},
       {"/download", HTTP_GET, &bindRoute<CrossPointWebServer, &CrossPointWebServer::handleDownload>},
@@ -564,8 +568,23 @@ void CrossPointWebServer::handleAozoraEpubJs() const {
 
 void CrossPointWebServer::handleAozoraWasm() const {
   server->sendHeader("Content-Encoding", "gzip");
+  server->sendHeader("Cache-Control", "public, max-age=86400");
   server->send_P(200, "application/wasm", aozoraWasm, aozoraWasmCompressedSize);
   LOG_DBG("WEB", "Served aozora.wasm");
+}
+
+void CrossPointWebServer::handleFilesCss() const {
+  server->sendHeader("Content-Encoding", "gzip");
+  server->sendHeader("Cache-Control", "public, max-age=86400");
+  server->send_P(200, "text/css", filesCss, filesCssCompressedSize);
+  LOG_DBG("WEB", "Served files.css");
+}
+
+void CrossPointWebServer::handleFilesJs() const {
+  server->sendHeader("Content-Encoding", "gzip");
+  server->sendHeader("Cache-Control", "public, max-age=86400");
+  server->send_P(200, "application/javascript", filesJs, filesJsCompressedSize);
+  LOG_DBG("WEB", "Served files.js");
 }
 
 void CrossPointWebServer::handleNotFound() const {
@@ -756,8 +775,25 @@ void CrossPointWebServer::handleDownload() const {
   server->send(200, contentType.c_str(), "");
 
   auto client = server->client();
-  const size_t chunkSize = 4096;
-  uint8_t buffer[chunkSize];
+  // Use 4 KB from globalScratchArena() (backed by 48 KB frameBuffer0) instead
+  // of a 4 KB stack array that overflows the 8 KB httpd task stack.
+  struct DownloadArenaGuard {
+    explicit DownloadArenaGuard(SemaphoreHandle_t m) : mutex(m) {
+      if (mutex) xSemaphoreTake(mutex, portMAX_DELAY);
+    }
+    ~DownloadArenaGuard() {
+      if (mutex) xSemaphoreGive(mutex);
+    }
+    SemaphoreHandle_t mutex;
+  } lockGuard(arenaMutex);
+  ScratchArena::Scope arenaScope(globalScratchArena());
+  size_t chunkSize = 4096;
+  uint8_t* buffer = globalScratchArena().allocArray<uint8_t>(chunkSize);
+  uint8_t fallbackBuf[512];
+  if (!buffer) {
+    buffer = fallbackBuf;
+    chunkSize = sizeof(fallbackBuf);
+  }
 
   bool downloadOk = true;
   while (downloadOk && file.available()) {

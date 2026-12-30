@@ -67,3 +67,41 @@ assert.equal(await zip2.file('mimetype').async('string'), 'application/epub+zip'
 assert.equal(await zip2.file('OEBPS/test.xhtml').async('string'), ch1);
 
 console.log(`E2E PASSED: aozora.wasm (${wasmBytes.length} B) + native JSZip (${jszipSrc.length} B)`);
+
+// 5. Test MoonBit XTC dither + SVG cover/images fixers
+{
+  const w = 8, h = 2;
+  const rgba = new Uint8Array(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    const v = y === 0 ? 255 : 0;
+    for (let x = 0; x < w; x++) {
+      const p = (y * w + x) * 4;
+      rgba[p] = v; rgba[p + 1] = v; rgba[p + 2] = v; rgba[p + 3] = 255;
+    }
+  }
+  wasm.in_alloc(rgba.length);
+  for (let i = 0; i < rgba.length; i++) wasm.in_set(i, rgba[i]);
+  const n = wasm.xtc_dither_run(w, h);
+  assert.equal(n, 2);
+  assert.equal(wasm.out_get(0), 0xff);
+  assert.equal(wasm.out_get(1), 0x00);
+
+  const cov = enc.encode('<html><head><title>Cover</title></head><body><svg><image xlink:href="cover.jpg"/></svg></body></html>');
+  wasm.in_alloc(cov.length);
+  for (let i = 0; i < cov.length; i++) wasm.in_set(i, cov[i]);
+  const n1 = wasm.fix_svg_cover_run(cov.length);
+  assert.ok(n1 > 100);
+  const covOut = new Uint8Array(n1);
+  for (let i = 0; i < n1; i++) covOut[i] = wasm.out_get(i);
+  assert.ok(new TextDecoder().decode(covOut).includes('src="cover.jpg"'));
+
+  const img = enc.encode('<body><svg viewBox="0 0 100 100"><image xlink:href="img1.jpg"/></svg></body>');
+  wasm.in_alloc(img.length);
+  for (let i = 0; i < img.length; i++) wasm.in_set(i, img[i]);
+  const n2 = wasm.fix_svg_images_run(img.length);
+  assert.ok(n2 > 20);
+  const imgOut = new Uint8Array(n2);
+  for (let i = 0; i < n2; i++) imgOut[i] = wasm.out_get(i);
+  assert.ok(new TextDecoder().decode(imgOut).includes('<img style="max-width:100%;height:auto" src="img1.jpg"'));
+  console.log('MoonBit XTC dither + SVG fixers E2E PASSED');
+}
