@@ -1,7 +1,6 @@
 #pragma once
 
-#include <InflateReader.h>
-
+#include <cstdint>
 #include <vector>
 
 #include "EpdFontData.h"
@@ -47,7 +46,6 @@ class FontDecompressor {
 
  private:
   Stats stats;
-  InflateReader inflateReader;
 
   // Page buffer slots: each style gets its own flat glyph buffer with sorted lookup.
   // Up to MAX_PAGE_SLOTS (4) styles can be prewarmed simultaneously.
