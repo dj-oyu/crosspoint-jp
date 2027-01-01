@@ -600,6 +600,15 @@ void loop() {
       } else if (cmd == "PREV") {
         mappedInputManager.injectPageBack();
         HalSerial::printf("KEY_OK:PREV\n");
+      } else if (cmd.rfind("KEY ", 0) == 0) {
+        using Button = MappedInputManager::Button;
+        static constexpr std::pair<const char*, Button> keys[] = {
+            {"BACK", Button::Back}, {"CONFIRM", Button::Confirm}, {"LEFT", Button::Left}, {"RIGHT", Button::Right}};
+        for (const auto& [name, button] : keys) {
+          if (cmd.compare(4, std::string::npos, name) != 0) continue;
+          mappedInputManager.injectButton(button);
+          HalSerial::printf("KEY_OK:%s\n", name);
+        }
       } else if (cmd == "HOME") {
         activityManager.goHome();
         HalSerial::printf("HOME_OK\n");

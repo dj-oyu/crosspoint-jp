@@ -1,7 +1,6 @@
 #include "EpubReaderActivity.h"
 
 #include <Bench.h>
-#include <HalSys.h>
 #include <Epub/InlineImage.h>
 #include <Epub/Page.h>
 #include <Epub/blocks/TextBlock.h>
@@ -10,6 +9,7 @@
 #include <FsHelpers.h>
 #include <GfxRenderer.h>
 #include <HalStorage.h>
+#include <HalSys.h>
 #include <I18n.h>
 #include <Logging.h>
 #include <esp_system.h>
@@ -23,6 +23,7 @@
 #include "KOReaderCredentialStore.h"
 #include "KOReaderSyncActivity.h"
 #include "MappedInputManager.h"
+#include "NextBookPrompt.h"
 #include "OrientationHelper.h"
 #include "QrDisplayActivity.h"
 #include "ReaderUtils.h"
@@ -238,7 +239,10 @@ void EpubReaderActivity::loop() {
   if (currentSpineIndex > 0 && currentSpineIndex >= epub->getSpineItemsCount()) {
     const bool forwardTriggered = verticalMode ? prevTriggered : nextTriggered;
     if (forwardTriggered) {
-      showFinishedBookPrompt();
+      // 次の本を開かないときは、読み終えた本の扱い（アーカイブなど）を尋ねる
+      if (!offerNextBook(*this, renderer, mappedInput, epub->getPath(), [this] { showFinishedBookPrompt(); })) {
+        showFinishedBookPrompt();
+      }
     } else {
       currentSpineIndex = epub->getSpineItemsCount() - 1;
       nextPageNumber = UINT16_MAX;

@@ -18,4 +18,8 @@ bool archive(const std::string& fullPath, bool isDirectory);
 // fullPath を削除する。EPUB はキャッシュも合わせて削除する。
 bool remove(const std::string& fullPath, bool isDirectory);
 
+// fullPath と同じフォルダで、ファイル名順（一覧と同じ並び）で次に来る本のパス。
+// 無ければ空文字列。画像とサブフォルダは対象外。
+std::string findNextInFolder(const std::string& fullPath);
+
 }  // namespace BookFileHelper

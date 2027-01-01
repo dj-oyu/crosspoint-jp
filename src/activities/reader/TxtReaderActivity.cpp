@@ -16,6 +16,7 @@
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
 #include "MappedInputManager.h"
+#include "NextBookPrompt.h"
 #include "ReaderUtils.h"
 #include "ReadingStatusHelper.h"
 #include "RecentBooksStore.h"
@@ -127,7 +128,7 @@ void TxtReaderActivity::loop() {
     if (currentPage + 1 < static_cast<int>(pageOffsets.size())) {
       currentPage++;
       requestUpdate();
-    } else {
+    } else if (!offerNextBook(*this, renderer, mappedInput, txt->getPath(), [this] { onGoHome(); })) {
       onGoHome();
     }
   }

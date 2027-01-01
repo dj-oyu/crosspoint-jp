@@ -44,6 +44,7 @@ class MappedInputManager {
   // PREV_NEXT mapping as wasPressed(PageForward/PageBack).
   void injectPageForward();
   void injectPageBack();
+  void injectButton(Button button);
   unsigned long getHeldTime() const;
   Labels mapLabels(const char* back, const char* confirm, const char* previous, const char* next) const;
 

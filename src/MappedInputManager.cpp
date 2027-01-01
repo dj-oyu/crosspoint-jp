@@ -70,6 +70,7 @@ bool MappedInputManager::mapButton(const Button button, bool (HalGPIO::*fn)(uint
 }
 
 void MappedInputManager::injectPageForward() { gpio.injectPress(hardwareIndexFor(Button::PageForward)); }
+void MappedInputManager::injectButton(const Button button) { gpio.injectPress(hardwareIndexFor(button)); }
 void MappedInputManager::injectPageBack() { gpio.injectPress(hardwareIndexFor(Button::PageBack)); }
 
 bool MappedInputManager::wasPressed(const Button button) const { return mapButton(button, &HalGPIO::wasPressed); }
