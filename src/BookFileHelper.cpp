@@ -1,9 +1,14 @@
 #include "BookFileHelper.h"
 
 #include <Epub.h>
+#include <FileNameOrder.h>
 #include <FsHelpers.h>
 #include <HalStorage.h>
 #include <Logging.h>
+
+#include <utility>
+
+#include "CrossPointSettings.h"
 
 namespace {
 
@@ -54,6 +59,33 @@ bool remove(const std::string& fullPath, bool isDirectory) {
   }
   LOG_DBG("BookFile", "Deleted successfully");
   return true;
+}
+
+std::string findNextInFolder(const std::string& fullPath) {
+  const size_t slash = fullPath.find_last_of('/');
+  if (slash == std::string::npos) return "";
+  const std::string current = fullPath.substr(slash + 1);
+
+  auto dir = Storage.open(slash == 0 ? "/" : fullPath.substr(0, slash).c_str());
+  if (!dir || !dir.isDirectory()) return "";
+
+  // 一覧を溜めずに、current より後ろで最小の名前だけを覚える
+  std::string next;
+  char name[500];
+  dir.rewindDirectory();
+  for (auto file = dir.openNextFile(); file; file = dir.openNextFile()) {
+    if (file.isDirectory()) continue;
+    file.getName(name, sizeof(name));
+    if (!SETTINGS.showHiddenFiles && name[0] == '.') continue;
+    std::string candidate(name);
+    if (!FsHelpers::hasEpubExtension(candidate) && !FsHelpers::hasXtcExtension(candidate) &&
+        !FsHelpers::hasTxtExtension(candidate) && !FsHelpers::hasMarkdownExtension(candidate)) {
+      continue;
+    }
+    if (!FsHelpers::fileNameLess(current, candidate)) continue;
+    if (next.empty() || FsHelpers::fileNameLess(candidate, next)) next = std::move(candidate);
+  }
+  return next.empty() ? "" : fullPath.substr(0, slash + 1) + next;
 }
 
 }  // namespace BookFileHelper

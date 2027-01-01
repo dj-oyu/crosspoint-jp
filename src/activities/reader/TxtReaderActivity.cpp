@@ -1,14 +1,14 @@
-#include <Bench.h>
-
 #include "TxtReaderActivity.h"
 
+#include <Bench.h>
 #include <FontCacheManager.h>
 #include <GfxRenderer.h>
 #include <HalStorage.h>
 #include <I18n.h>
+#include <Memory.h>
 #include <ScratchArena.h>
+#include <SdCardFont.h>
 #include <Serialization.h>
-#include <Utf8.h>
 
 #include <algorithm>
 #include <cstring>
@@ -16,6 +16,7 @@
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
 #include "MappedInputManager.h"
+#include "NextBookPrompt.h"
 #include "ReaderUtils.h"
 #include "ReadingStatusHelper.h"
 #include "RecentBooksStore.h"
@@ -24,9 +25,31 @@
 
 namespace {
 constexpr size_t CHUNK_SIZE = 8 * 1024;  // 8KB chunk for reading
+// 次のページの位置がまだ分からないときに、最初に文字幅を準備する量。
+constexpr size_t TYPICAL_PAGE_BYTES = 2048;
+// 表示するページまでの目次がこれ以上足りないときだけ「インデックス中」を出す。
+// 少なければ e-ink の更新（約0.5秒）のほうが処理そのものより長くかかる。
+constexpr int POPUP_MIN_PAGES = 20;
 // Cache file magic and version
 constexpr uint32_t CACHE_MAGIC = 0x54585449;  // "TXTI"
-constexpr uint8_t CACHE_VERSION = 4;  // Bump: Markdown display lines          // Increment when cache format changes
+// 形式やページの区切り方を変えたら上げる。.txt と .md は別々に上げてよいが、
+// 同じ番号は使わないこと。
+constexpr uint8_t TXT_CACHE_VERSION = 4;
+constexpr uint8_t MARKDOWN_CACHE_VERSION = 5;
+
+// 読み込み用バッファ。アリーナを優先し、空きが無ければヒープから取る。
+struct ChunkBuffer {
+  ScratchArena::Scope scope{globalScratchArena()};
+  std::unique_ptr<uint8_t[]> heap;
+  uint8_t* data = globalScratchArena().allocArray<uint8_t>(CHUNK_SIZE + 1);
+
+  ChunkBuffer() {
+    if (data) return;
+    heap = makeUniqueNoThrow<uint8_t[]>(CHUNK_SIZE + 1);
+    data = heap.get();
+    if (!data) LOG_ERR("TRS", "Failed to allocate %zu bytes", CHUNK_SIZE + 1);
+  }
+};
 }  // namespace
 
 void TxtReaderActivity::onEnter() {
@@ -59,6 +82,9 @@ void TxtReaderActivity::onExit() {
   // ここでは戻さない（EpubReaderActivity::onExit と同じ）。
 
   pageOffsets.clear();
+  pageMarks.clear();
+  indexWindow = {};
+  indexBuffer.reset();
   currentPageLines.clear();
   APP_STATE.readerActivityLoadCount = 0;
   APP_STATE.saveToFile();
@@ -89,6 +115,8 @@ void TxtReaderActivity::loop() {
 
   auto [prevTriggered, nextTriggered, fromTilt] = ReaderUtils::detectPageTurn(mappedInput);
   if (!prevTriggered && !nextTriggered) {
+    // 操作が無いあいだに目次の続きを作る
+    if (initialized && !indexComplete) indexNextPage();
     return;
   }
 
@@ -96,10 +124,11 @@ void TxtReaderActivity::loop() {
     currentPage--;
     requestUpdate();
   } else if (nextTriggered) {
-    if (currentPage < totalPages - 1) {
+    indexUntil(currentPage + 1);
+    if (currentPage + 1 < static_cast<int>(pageOffsets.size())) {
       currentPage++;
       requestUpdate();
-    } else {
+    } else if (!offerNextBook(*this, renderer, mappedInput, txt->getPath(), [this] { onGoHome(); })) {
       onGoHome();
     }
   }
@@ -112,7 +141,7 @@ void TxtReaderActivity::initializeReader() {
 
   // Store current settings for cache validation
   cachedFontId = SETTINGS.getReaderFontId(false);
-  isMarkdownFile = txt && MarkdownLine::isMarkdownPath(txt->getPath());
+  isMarkdownFile = txt && Markdown::isMarkdownPath(txt->getPath());
   cachedScreenMargin = SETTINGS.horizontal.screenMargin;
   cachedParagraphAlignment = SETTINGS.horizontal.paragraphAlignment;
 
@@ -135,23 +164,16 @@ void TxtReaderActivity::initializeReader() {
   if (linesPerPage < 1) linesPerPage = 1;
 
   LOG_DBG("TRS", "Viewport: %dx%d, lines per page: %d", viewportWidth, viewportHeight, linesPerPage);
-  // [BENCH] open cost: XHTML cache validation/build + page-index load/build.
+  // [BENCH] open cost: page-index load, or build up to the saved page.
   bench::Timer openTimer("TxtReader open");
-
-  // Convert .txt/.md to cached XHTML (TxtToHtml, version-tagged) so the
-  // converted form is ready for any XHTML renderer; paging itself still reads
-  // the raw source so Japanese layout handling is unchanged.
-  if (txt) {
-    txt->ensureHtmlCache();
-  }
 
   // Try to load cached page index first
   if (!loadPageIndexCache()) {
-    // Cache not found, build page index
-    buildPageIndex();
-    // Save to cache for next time
-    savePageIndexCache();
+    // 全体は作らず、残りは本文を表示したあと loop() で進める
+    startPageIndex();
   }
+  // 開いた直後もページめくりと同じ速い更新にする（全面更新は設定のページ数ごと）
+  pagesUntilFullRefresh = SETTINGS.getRefreshFrequency();
 
   // Load saved progress
   loadProgress();
@@ -159,271 +181,134 @@ void TxtReaderActivity::initializeReader() {
   initialized = true;
 }
 
-void TxtReaderActivity::buildPageIndex() {
-  bench::Timer indexTimer("TxtReader buildPageIndex");
-  pageOffsets.clear();
-  pageOffsets.push_back(0);  // First page starts at offset 0
-
-  size_t offset = 0;
-  const size_t fileSize = txt->getFileSize();
-
-  LOG_DBG("TRS", "Building page index for %zu bytes...", fileSize);
-
-  GUI.drawPopup(renderer, tr(STR_INDEXING));
-
-  while (offset < fileSize) {
-    std::vector<DisplayLine> tempLines;
-    size_t nextOffset = offset;
-
-    if (!loadPageAtOffset(offset, tempLines, nextOffset)) {
-      break;
-    }
-
-    if (nextOffset <= offset) {
-      // No progress made, avoid infinite loop
-      break;
-    }
-
-    offset = nextOffset;
-    if (offset < fileSize) {
-      pageOffsets.push_back(offset);
-    }
-
-    // Yield to other tasks periodically
-    if (pageOffsets.size() % 20 == 0) {
-      vTaskDelay(1);
-    }
-  }
-
-  totalPages = pageOffsets.size();
-  LOG_DBG("TRS", "Built page index: %d pages", totalPages);
+void TxtReaderActivity::startPageIndex() {
+  LOG_DBG("TRS", "Building page index for %zu bytes...", txt->getFileSize());
+  pageOffsets.assign(1, 0);
+  pageMarks.assign(1, {});
+  indexWindow = {};
+  indexBuffer = makeUniqueNoThrow<uint8_t[]>(CHUNK_SIZE + 1);
+  if (!indexBuffer) LOG_ERR("TRS", "Failed to allocate %zu bytes", CHUNK_SIZE + 1);
+  indexComplete = false;
 }
 
-bool TxtReaderActivity::loadPageAtOffset(size_t offset, std::vector<DisplayLine>& outLines, size_t& nextOffset) {
-  outLines.clear();
+// 目次を1ページ分だけ進める。末尾まで終わったら index.bin に保存する。
+void TxtReaderActivity::indexNextPage() {
   const size_t fileSize = txt->getFileSize();
-
-  if (offset >= fileSize) {
-    return false;
+  Markdown::PagePos next;
+  bool ok = false;
+  if (indexBuffer) {
+    LayoutEnv env{*this, indexBuffer.get(), 0};
+    ok = layoutPage(indexWindow, static_cast<int>(pageOffsets.size()) - 1, env, nullptr, next);
+  }
+  if (ok && next.offset < fileSize) {
+    pageOffsets.push_back(next.offset);
+    if (isMarkdownFile) pageMarks.push_back({next.table, next.skip, next.state});
+    if (pageOffsets.size() % 20 == 0) vTaskDelay(1);  // 他のタスクに譲る
+    return;
   }
 
-  // Read a chunk from file. The Scope rewinds the scratch arena (chunk
-  // buffer + prefix scratch + arena-backed `boundaries`) on every return.
-  ScratchArena::Scope scope(globalScratchArena());
-  size_t chunkSize = std::min(CHUNK_SIZE, fileSize - offset);
-  uint8_t* buffer = globalScratchArena().isInitialized()
-                         ? static_cast<uint8_t*>(globalScratchArena().alloc(chunkSize + 1))
-                         : nullptr;
-  const bool bufferFromArena = buffer != nullptr;
-  if (!buffer) {
-    buffer = static_cast<uint8_t*>(malloc(chunkSize + 1));
-    if (!buffer) {
-      LOG_ERR("TRS", "Failed to allocate %zu bytes", chunkSize);
-      return false;
-    }
-  }
+  indexComplete = true;
+  LOG_DBG("TRS", "Built page index: %zu pages", pageOffsets.size());
+  // メモリ不足や読み取り失敗で途切れた目次は残さない（次に開いたときに作り直す）。
+  if (fileSize == 0 || indexWindow.data) savePageIndexCache();
+  indexWindow = {};
+  indexBuffer.reset();
+  // 文字幅のテーブルを読書中に載せたままにしない
+  if (auto* fcm = renderer.getFontCacheManager()) fcm->clearCache();
+}
 
-  // Reusable scratch for NUL-terminating line prefixes in the binary
-  // search below (avoids line.substr() heap copies on every probe).
-  char* prefixScratch = globalScratchArena().allocArray<char>(chunkSize + 1);
-  const bool scratchFromArena = prefixScratch != nullptr;
-  if (!prefixScratch) {
-    prefixScratch = static_cast<char*>(malloc(chunkSize + 1));
-  }
+void TxtReaderActivity::indexUntil(const int page) {
+  while (!indexComplete && static_cast<int>(pageOffsets.size()) <= page) indexNextPage();
+}
 
-  if (!txt->readContent(buffer, offset, chunkSize)) {
-    if (!bufferFromArena) {
-      free(buffer);
-    }
-    if (!scratchFromArena) {
-      free(prefixScratch);
-    }
-    return false;
+// 目次の作成中は、表示中のページまでの進み具合から全体を見積もる。
+int TxtReaderActivity::totalPages() const {
+  const int known = static_cast<int>(pageOffsets.size());
+  if (indexComplete || currentPageEnd == 0) return known;
+  const auto estimated = static_cast<int>(static_cast<uint64_t>(currentPage + 1) * txt->getFileSize() / currentPageEnd);
+  return std::max(known, estimated);
+}
+
+// 書体が無ければ、描画で実際に使われるもので測る（EpdFontFamily::getFont と同じ順）。
+EpdFontFamily::Style TxtReaderActivity::fontStyle(const uint8_t style) const {
+  uint8_t wanted = style & Markdown::FONT_MASK;
+  const auto& sdFonts = renderer.getSdCardFonts();
+  const auto it = sdFonts.find(cachedFontId);
+  if (it != sdFonts.end() && !it->second->hasStyle(wanted)) {
+    const bool bold = (wanted & Markdown::BOLD) && it->second->hasStyle(EpdFontFamily::BOLD);
+    wanted = bold ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR;
   }
-  buffer[chunkSize] = '\0';
-  isMarkdownFile = txt && MarkdownLine::isMarkdownPath(txt->getPath());
+  return static_cast<EpdFontFamily::Style>(wanted);
+}
+
+// offset から読み込む。よく使う文字の幅は、ここでまとめて読んでおくほうが速い。
+bool TxtReaderActivity::LayoutEnv::load(const size_t offset, TxtPageLayout::Window& window) {
+  window = {};
+  const size_t size = std::min(CHUNK_SIZE, reader.txt->getFileSize() - offset);
+  if (!reader.txt->readContent(buffer, offset, size)) return false;
+  buffer[size] = '\0';
+
+  size_t fontLen = preloadBytes == 0 ? size : std::min(size, preloadBytes);
+  while (fontLen < size && fontLen > 0 && (buffer[fontLen] & 0xC0) == 0x80) fontLen--;
+  const uint8_t saved = buffer[fontLen];
+  buffer[fontLen] = '\0';
+  reader.renderer.ensureSdCardFontReady(reader.cachedFontId, reinterpret_cast<const char*>(buffer),
+                                        1u << EpdFontFamily::REGULAR);
+  buffer[fontLen] = saved;
+  window = {buffer, offset, size};
+  return true;
+}
+
+void TxtReaderActivity::LayoutEnv::prepare(const std::string& text, const uint8_t mask) const {
+  uint8_t fontMask = 0;
+  for (uint8_t style = 0; style < 4; style++) {
+    if (mask & (1u << style)) fontMask |= static_cast<uint8_t>(1u << reader.fontStyle(style));
+  }
+  reader.renderer.ensureSdCardFontReady(reader.cachedFontId, text.c_str(), fontMask);
+}
+
+int TxtReaderActivity::LayoutEnv::measure(const std::string& text, const uint8_t style) const {
+  return reader.renderer.getTextAdvanceX(reader.cachedFontId, text.c_str(), reader.fontStyle(style));
+}
+
+// 幅に収まる最長の先頭部分のバイト数。text は測定のため一時的に書き換えるが、元に戻す。
+size_t TxtReaderActivity::LayoutEnv::fit(std::string& text, const uint8_t style, const int width) const {
+  const EpdFontFamily::Style font = reader.fontStyle(style);
+  size_t fitBytes = 0;
+  if (reader.renderer.fitTextAdvanceX(reader.cachedFontId, text, width, font, fitBytes)) return fitBytes;
+
+  // 内蔵フォントなどはカーニングがあり足し算で測れないので、二分探索する。
+  return TxtPageLayout::fitByBinarySearch(
+      text, width, [&](const char* part) { return reader.renderer.getTextAdvanceX(reader.cachedFontId, part, font); });
+}
+
+bool TxtReaderActivity::layoutPage(TxtPageLayout::Window& window, const int page, LayoutEnv& env,
+                                   std::vector<TxtPageLayout::Line>* lines, Markdown::PagePos& next) {
+  const TxtPageLayout::Params params{txt->getFileSize(), linesPerPage, viewportWidth};
   if (isMarkdownFile) {
-    markdownProcessor.reset();
+    const PageMark& mark = pageMarks[page];
+    const Markdown::PagePos pos{pageOffsets[page], mark.table, mark.skip, mark.state};
+    return Markdown::layoutPage(window, tableLayout, pos, params, env, lines, next) && !(next == pos);
   }
-  const uint8_t fontStyleMask = isMarkdownFile
-                                    ? static_cast<uint8_t>((1u << EpdFontFamily::REGULAR) | (1u << EpdFontFamily::BOLD))
-                                    : static_cast<uint8_t>(1u << EpdFontFamily::REGULAR);
-  renderer.ensureSdCardFontReady(cachedFontId, reinterpret_cast<const char*>(buffer), fontStyleMask);
+  size_t nextOffset = pageOffsets[page];
+  const bool ok = TxtPageLayout::layoutPage(window, pageOffsets[page], params, env, lines, nextOffset);
+  next.offset = static_cast<uint32_t>(nextOffset);
+  return ok && nextOffset > pageOffsets[page];
+}
 
-  // Parse lines from buffer
-  size_t pos = 0;
+bool TxtReaderActivity::loadCurrentPage() {
+  const ChunkBuffer buffer;
+  if (!buffer.data) return false;
 
-  while (pos < chunkSize && static_cast<int>(outLines.size()) < linesPerPage) {
-    // Find end of line
-    size_t lineEnd = pos;
-    while (lineEnd < chunkSize && buffer[lineEnd] != '\n') {
-      lineEnd++;
-    }
-
-    // Check if we have a complete line
-    bool lineComplete = (lineEnd < chunkSize) || (offset + lineEnd >= fileSize);
-
-    if (!lineComplete && static_cast<int>(outLines.size()) > 0) {
-      // Incomplete line and we already have some lines, stop here
-      break;
-    }
-
-    // Calculate the actual length of line content in the buffer (excluding newline)
-    size_t lineContentLen = lineEnd - pos;
-
-    // Check for carriage return
-    bool hasCR = (lineContentLen > 0 && buffer[pos + lineContentLen - 1] == '\r');
-    size_t displayLen = hasCR ? lineContentLen - 1 : lineContentLen;
-
-    // Extract line content for display (without CR/LF)
-    std::string line(reinterpret_cast<char*>(buffer + pos), displayLen);
-    EpdFontFamily::Style lineStyle = EpdFontFamily::REGULAR;
-    int lineIndentPx = 0;
-    if (isMarkdownFile) {
-      auto transformed = markdownProcessor.process(line);
-      if (transformed.skip) {
-        pos = lineEnd + 1;
-        continue;
-      }
-      line = std::move(transformed.text);
-      lineStyle = transformed.style == MarkdownLine::Style::Bold ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR;
-      lineIndentPx = transformed.indentPx;
-    }
-    const int effectiveWidth = std::max(1, viewportWidth - lineIndentPx);
-
-    // Track position within this source line (in bytes from pos)
-    size_t lineBytePos = 0;
-
-    // Emit at least one visual line for each source line (including blank lines),
-    // then continue with wrapping when needed.
-    do {
-      if (line.empty()) {
-        outLines.push_back(DisplayLine{line, lineStyle, lineIndentPx});
-        break;
-      }
-
-      int lineWidth = renderer.getTextAdvanceX(cachedFontId, line.c_str(), lineStyle);
-
-      if (lineWidth <= effectiveWidth) {
-        outLines.push_back(DisplayLine{line, lineStyle, lineIndentPx});
-        lineBytePos = displayLen;  // Consumed entire display content
-        line.clear();
-        break;
-      }
-
-      // Find break point via binary search over UTF-8 codepoint boundaries
-      // (O(log N) getTextWidth calls instead of the previous O(N^2) scan).
-      std::vector<size_t, ArenaAllocator<size_t>> boundaries(
-          ArenaAllocator<size_t>(globalScratchArena().isInitialized() ? &globalScratchArena() : nullptr));
-      boundaries.reserve(line.size());
-      for (size_t i = 0; i < line.size();) {
-        const auto lead = static_cast<unsigned char>(line[i]);
-        size_t len = 1;
-        if (lead >= 0xC2 && lead <= 0xDF) {
-          len = 2;
-        } else if (lead >= 0xE0 && lead <= 0xEF) {
-          len = 3;
-        } else if (lead >= 0xF0 && lead <= 0xF4) {
-          len = 4;
-        }
-        bool valid = true;
-        for (size_t k = 1; k < len; ++k) {
-          if (i + k >= line.size() || (static_cast<unsigned char>(line[i + k]) & 0xC0) != 0x80) {
-            valid = false;
-            break;
-          }
-        }
-        if (!valid) len = 1;
-        i += len;
-        boundaries.push_back(i);
-      }
-
-      // Largest prefix that fits; fall back to at least one codepoint.
-      size_t breakPos = boundaries.empty() ? 1 : boundaries.front();
-      if (!boundaries.empty()) {
-        size_t best = 0;
-        size_t lo = 0;
-        size_t hi = boundaries.size() - 1;
-        while (lo <= hi) {
-          const size_t mid = lo + (hi - lo) / 2;
-          if (prefixScratch) {
-            std::memcpy(prefixScratch, line.data(), boundaries[mid]);
-            prefixScratch[boundaries[mid]] = '\0';
-          }
-          if (renderer.getTextAdvanceX(cachedFontId, prefixScratch ? prefixScratch : line.substr(0, boundaries[mid]).c_str(),
-                                        lineStyle) <= effectiveWidth) {
-            best = mid;
-            if (mid == boundaries.size() - 1) break;
-            lo = mid + 1;
-          } else {
-            if (mid == 0) break;
-            hi = mid - 1;
-          }
-        }
-        breakPos = boundaries[best];
-      }
-
-      // Preserve English word wrap: if the break lands mid-word (ASCII
-      // printable on both sides), back up to the last space in the prefix.
-      if (breakPos < line.size() && breakPos > 0) {
-        const auto nextChar = static_cast<unsigned char>(line[breakPos]);
-        const auto prevChar = static_cast<unsigned char>(line[breakPos - 1]);
-        if (nextChar > 0x20 && nextChar < 0x7F && prevChar > 0x20 && prevChar < 0x7F) {
-          const size_t spacePos = line.rfind(' ', breakPos - 1);
-          if (spacePos != std::string::npos && spacePos > 0) {
-            breakPos = spacePos;
-          }
-        }
-      }
-
-      if (breakPos == 0) {
-        breakPos = 1;
-      }
-
-      outLines.push_back(DisplayLine{line.substr(0, breakPos), lineStyle, lineIndentPx});
-
-      // Skip space at break point
-      size_t skipChars = breakPos;
-      if (breakPos < line.length() && line[breakPos] == ' ') {
-        skipChars++;
-      }
-      lineBytePos += skipChars;
-      line = line.substr(skipChars);
-    } while (!line.empty() && static_cast<int>(outLines.size()) < linesPerPage);
-
-    // Determine how much of the source buffer we consumed
-    if (line.empty()) {
-      // Fully consumed this source line, move past the newline
-      pos = lineEnd + 1;
-    } else {
-      // Partially consumed - page is full mid-line
-      // Move pos to where we stopped in the line (NOT past the line)
-      pos = pos + lineBytePos;
-      break;
-    }
-  }
-
-  // Ensure we make progress even if calculations go wrong
-  if (pos == 0 && !outLines.empty()) {
-    // Fallback: at minimum, consume something to avoid infinite loop
-    pos = 1;
-  }
-
-  nextOffset = offset + pos;
-
-  // Make sure we don't go past the file
-  if (nextOffset > fileSize) {
-    nextOffset = fileSize;
-  }
-
-  if (!bufferFromArena) {
-    free(buffer);
-  }
-  if (!scratchFromArena) {
-    free(prefixScratch);
-  }
-
-  return !outLines.empty();
+  const size_t preloadBytes = currentPage + 1 < static_cast<int>(pageOffsets.size())
+                                  ? std::max<size_t>(1, pageOffsets[currentPage + 1] - pageOffsets[currentPage])
+                                  : TYPICAL_PAGE_BYTES;
+  LayoutEnv env{*this, buffer.data, preloadBytes};
+  TxtPageLayout::Window window;
+  Markdown::PagePos next;
+  const bool ok = layoutPage(window, currentPage, env, &currentPageLines, next);
+  currentPageEnd = next.offset;
+  return ok;
 }
 
 void TxtReaderActivity::render(RenderLock&&) {
@@ -447,16 +332,16 @@ void TxtReaderActivity::render(RenderLock&&) {
 
   // Bounds check
   if (currentPage < 0) currentPage = 0;
-  if (currentPage >= totalPages) currentPage = totalPages - 1;
+  indexUntil(currentPage);
+  if (currentPage >= static_cast<int>(pageOffsets.size())) currentPage = static_cast<int>(pageOffsets.size()) - 1;
 
   // Load current page content
-  size_t offset = pageOffsets[currentPage];
-  size_t nextOffset;
-  currentPageLines.clear();
-  loadPageAtOffset(offset, currentPageLines, nextOffset);
+  loadCurrentPage();
 
   renderer.clearScreen();
   renderPage();
+  // 描画で文字幅のテーブルが破棄されるので、目次の続きは読み直しから始める
+  indexWindow = {};
 
   // Save progress
   saveProgress();
@@ -471,33 +356,40 @@ void TxtReaderActivity::renderPage() {
   auto renderLines = [&]() {
     int y = cachedOrientedMarginTop;
     for (const auto& line : currentPageLines) {
-      if (!line.text.empty()) {
-        int x = cachedOrientedMarginLeft + line.indentPx;
-        const int contentWidth = std::max(1, viewportWidth - line.indentPx);
+      int shift = 0;
+      if (!line.runs.empty() && line.verticals.empty() && !line.top && !line.bottom) {
+        const int space = viewportWidth - (line.runs.back().x + line.runs.back().width);
+        // JUSTIFIED は左揃えと同じ扱い（単語間の調整はしない）
+        if (cachedParagraphAlignment == CrossPointSettings::CENTER_ALIGN) shift = space / 2;
+        if (cachedParagraphAlignment == CrossPointSettings::RIGHT_ALIGN) shift = space;
+      }
+      for (const auto& run : line.runs) {
+        renderer.drawText(cachedFontId, cachedOrientedMarginLeft + run.x + shift, y, run.text.c_str(), true,
+                          fontStyle(run.style));
+      }
+      y += lineHeight;
+    }
+  };
 
-        // Apply text alignment
-        switch (cachedParagraphAlignment) {
-          case CrossPointSettings::LEFT_ALIGN:
-          default:
-            // x already set to left margin (+ indent)
-            break;
-          case CrossPointSettings::CENTER_ALIGN: {
-            int textWidth = renderer.getTextWidth(cachedFontId, line.text.c_str(), line.style);
-            x = cachedOrientedMarginLeft + line.indentPx + (contentWidth - textWidth) / 2;
-            break;
-          }
-          case CrossPointSettings::RIGHT_ALIGN: {
-            int textWidth = renderer.getTextWidth(cachedFontId, line.text.c_str(), line.style);
-            x = cachedOrientedMarginLeft + line.indentPx + contentWidth - textWidth;
-            break;
-          }
-          case CrossPointSettings::JUSTIFIED:
-            // For plain text, justified is treated as left-aligned
-            // (true justification would require word spacing adjustments)
-            break;
+  // 罫線と、書体で表せない装飾の線。グレーパスでは描き直さない。
+  const auto renderRules = [&]() {
+    const int left = cachedOrientedMarginLeft;
+    int y = cachedOrientedMarginTop;
+    for (const auto& line : currentPageLines) {
+      if (line.rule) renderer.drawLine(left, y + lineHeight / 2, left + line.ruleWidth, y + lineHeight / 2);
+      if (line.top) renderer.drawLine(left, y, left + line.ruleWidth, y);
+      if (line.bottom) renderer.drawLine(left, y + lineHeight, left + line.ruleWidth, y + lineHeight);
+      for (const int x : line.verticals) renderer.drawLine(left + x, y, left + x, y + lineHeight);
+      for (const auto& run : line.runs) {
+        const int x = left + run.x;
+        if (run.style & Markdown::STRIKE) {
+          renderer.drawLine(x, y + baseLineHeight / 2, x + run.width, y + baseLineHeight / 2);
         }
-
-        renderer.drawText(cachedFontId, x, y, line.text.c_str(), true, line.style);
+        // 斜体の書体が無いフォントでは、下線で強調を示す
+        if ((run.style & Markdown::ITALIC) && !(fontStyle(run.style) & EpdFontFamily::ITALIC)) {
+          const int underlineY = y + renderer.getFontAscenderSize(cachedFontId) + 2;
+          renderer.drawLine(x, underlineY, x + run.width, underlineY);
+        }
       }
       y += lineHeight;
     }
@@ -516,6 +408,7 @@ void TxtReaderActivity::renderPage() {
   renderer.setGlyphInk(SETTINGS.horizontal.textAntiAliasing ? GfxRenderer::GlyphInk::GrayscaleBase
                                                             : GfxRenderer::GlyphInk::Sharp);
   renderLines();
+  renderRules();
   // ステータスバーはグレーパスで描き直さないので常に Sharp で描く
   renderer.setGlyphInk(GfxRenderer::GlyphInk::Sharp);
   renderStatusBar();
@@ -529,6 +422,7 @@ void TxtReaderActivity::renderPage() {
 }
 
 void TxtReaderActivity::renderStatusBar() const {
+  const int totalPages = this->totalPages();
   const float progress = totalPages > 0 ? (currentPage + 1) * 100.0f / totalPages : 0;
   std::string title;
   if (SETTINGS.statusBarTitle != CrossPointSettings::STATUS_BAR_TITLE::HIDE_TITLE) {
@@ -542,6 +436,7 @@ void TxtReaderActivity::saveProgress() const {
   if (Storage.openFileForWrite("TRS", txt->getCachePath() + "/progress.bin", f)) {
     // 形式は docs/file-formats.md の progress.bin を参照。末尾の進捗率はホーム画面の表示用
     uint8_t percent = ReadingProgress::PERCENT_UNKNOWN;
+    const int totalPages = this->totalPages();
     if (totalPages > 0) {
       const int shown = std::min(currentPage + 1, totalPages);
       percent = static_cast<uint8_t>((static_cast<uint32_t>(shown) * 100) / static_cast<uint32_t>(totalPages));
@@ -562,13 +457,19 @@ void TxtReaderActivity::loadProgress() {
     uint8_t data[4];
     if (f.read(data, 4) == 4) {
       currentPage = data[0] + (data[1] << 8);
-      if (currentPage >= totalPages) {
-        currentPage = totalPages - 1;
+      if (!indexComplete && currentPage >= POPUP_MIN_PAGES) {
+        GUI.drawPopup(renderer, tr(STR_INDEXING));
+        pagesUntilFullRefresh = 0;  // ポップアップの残像を消す
+      }
+      indexUntil(currentPage);
+      const int knownPages = static_cast<int>(pageOffsets.size());
+      if (currentPage >= knownPages) {
+        currentPage = knownPages - 1;
       }
       if (currentPage < 0) {
         currentPage = 0;
       }
-      LOG_DBG("TRS", "Loaded progress: page %d/%d", currentPage, totalPages);
+      LOG_DBG("TRS", "Loaded progress: page %d/%d", currentPage, knownPages);
     }
   }
 }
@@ -585,6 +486,7 @@ bool TxtReaderActivity::loadPageIndexCache() {
   // - uint8_t: paragraph alignment (to invalidate cache on alignment change)
   // - uint32_t: total pages count
   // - N * uint32_t: page offsets
+  // - Markdown only, N * { uint32_t table, uint16_t skip, uint8_t state }: see Markdown::PagePos
 
   std::string cachePath = txt->getCachePath() + "/index.bin";
   FsFile f;
@@ -603,8 +505,9 @@ bool TxtReaderActivity::loadPageIndexCache() {
 
   uint8_t version;
   serialization::readPod(f, version);
-  if (version != CACHE_VERSION) {
-    LOG_DBG("TRS", "Cache version mismatch (%d != %d), rebuilding", version, CACHE_VERSION);
+  const uint8_t wantedVersion = isMarkdownFile ? MARKDOWN_CACHE_VERSION : TXT_CACHE_VERSION;
+  if (version != wantedVersion) {
+    LOG_DBG("TRS", "Cache version mismatch (%d != %d), rebuilding", version, wantedVersion);
     return false;
   }
 
@@ -663,8 +566,18 @@ bool TxtReaderActivity::loadPageIndexCache() {
     pageOffsets.push_back(offset);
   }
 
-  totalPages = pageOffsets.size();
-  LOG_DBG("TRS", "Loaded page index cache: %d pages", totalPages);
+  pageMarks.clear();
+  if (isMarkdownFile) {
+    pageMarks.resize(numPages);
+    for (PageMark& mark : pageMarks) {
+      serialization::readPod(f, mark.table);
+      serialization::readPod(f, mark.skip);
+      serialization::readPod(f, mark.state);
+    }
+  }
+
+  indexComplete = true;
+  LOG_DBG("TRS", "Loaded page index cache: %zu pages", pageOffsets.size());
   return true;
 }
 
@@ -678,7 +591,7 @@ void TxtReaderActivity::savePageIndexCache() const {
 
   // Write header using serialization module
   serialization::writePod(f, CACHE_MAGIC);
-  serialization::writePod(f, CACHE_VERSION);
+  serialization::writePod(f, isMarkdownFile ? MARKDOWN_CACHE_VERSION : TXT_CACHE_VERSION);
   serialization::writePod(f, static_cast<uint32_t>(txt->getFileSize()));
   serialization::writePod(f, static_cast<int32_t>(viewportWidth));
   serialization::writePod(f, static_cast<int32_t>(linesPerPage));
@@ -688,9 +601,15 @@ void TxtReaderActivity::savePageIndexCache() const {
   serialization::writePod(f, static_cast<uint32_t>(pageOffsets.size()));
 
   // Write page offsets
-  for (size_t offset : pageOffsets) {
-    serialization::writePod(f, static_cast<uint32_t>(offset));
+  for (const uint32_t offset : pageOffsets) {
+    serialization::writePod(f, offset);
+  }
+  for (const PageMark& mark : pageMarks) {
+    if (!isMarkdownFile) break;
+    serialization::writePod(f, mark.table);
+    serialization::writePod(f, mark.skip);
+    serialization::writePod(f, mark.state);
   }
 
-  LOG_DBG("TRS", "Saved page index cache: %d pages", totalPages);
+  LOG_DBG("TRS", "Saved page index cache: %zu pages", pageOffsets.size());
 }

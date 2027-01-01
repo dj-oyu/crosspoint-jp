@@ -277,6 +277,10 @@ class GfxRenderer {
   /// Returns the kerning adjustment between two adjacent codepoints.
   int getKerning(int fontId, uint32_t leftCp, uint32_t rightCp, EpdFontFamily::Style style) const;
   int getTextAdvanceX(int fontId, const char* text, EpdFontFamily::Style style) const;
+  /// getTextAdvanceX() が maxWidth 以下になる最長の先頭部分を、1回の走査で求める。
+  /// 準備済みの SD カードフォントでだけ使え、それ以外は false を返す（fitBytes は不定）。
+  bool fitTextAdvanceX(int fontId, const std::string& text, int maxWidth, EpdFontFamily::Style style,
+                       size_t& fitBytes) const;
   int getFontAscenderSize(int fontId) const;
   int getLineHeight(int fontId) const;
   std::string truncatedText(int fontId, const char* text, int maxWidth,

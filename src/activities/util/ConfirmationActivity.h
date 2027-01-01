@@ -1,6 +1,7 @@
 #pragma once
 #include <functional>
 #include <string>
+#include <vector>
 
 #include "../../fontIds.h"
 #include "../Activity.h"
@@ -15,12 +16,13 @@ class ConfirmationActivity : public Activity {
   const int spacing = 30;
   const int fontId = UI_10_FONT_ID;
 
-  std::string safeHeading;
+  std::vector<std::string> headingLines;
   std::string safeBody;
   std::string neverLabel;
   std::string confirmLabel;
   std::string backLabel;
   std::string confirmMiddleLabel;
+  bool armed = false;  // この画面になってからボタンが押されたか
   int startY = 0;
   int lineHeight = 0;
 

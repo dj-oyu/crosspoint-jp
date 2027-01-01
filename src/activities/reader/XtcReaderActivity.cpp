@@ -19,6 +19,7 @@
 #include "CrossPointState.h"
 #include "EpubReaderPercentSelectionActivity.h"
 #include "MappedInputManager.h"
+#include "NextBookPrompt.h"
 #include "ReadingStatusHelper.h"
 #include "RecentBooksStore.h"
 #include "XtcReaderChapterSelectionActivity.h"
@@ -154,7 +155,7 @@ void XtcReaderActivity::loop() {
   if (currentPage >= xtc->getPageCount()) {
     if (nextTriggered) {
       saveProgress(true);
-      onGoHome();
+      if (!offerNextBook(*this, renderer, mappedInput, xtc->getPath(), [this] { onGoHome(); })) onGoHome();
     } else {
       currentPage = xtc->getPageCount() - 1;
       requestUpdate();
