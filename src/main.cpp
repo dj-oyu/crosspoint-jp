@@ -582,7 +582,17 @@ void loop() {
         const uint32_t bufferSize = display.getBufferSize();
         HalSerial::printf("SCREENSHOT_START:%u\n", static_cast<unsigned>(bufferSize));
         uint8_t* buf = display.getFrameBuffer();
-        HalSerial::write(buf, bufferSize);
+        // 一度に渡すと送信バッファに入りきらず、何も送られない
+        for (uint32_t sent = 0, retries = 0; sent < bufferSize && retries < 200;) {
+          const size_t written = HalSerial::write(buf + sent, std::min<uint32_t>(bufferSize - sent, 256));
+          sent += written;
+          if (written > 0) {
+            retries = 0;
+          } else {
+            retries++;
+            halDelayMs(5);
+          }
+        }
         HalSerial::printf("SCREENSHOT_END\n");
       } else if (cmd == "NEXT") {
         mappedInputManager.injectPageForward();
