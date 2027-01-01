@@ -2764,6 +2764,12 @@ void GfxRenderer::renderChar(const int fontId, const EpdFontFamily& fontFamily, 
                   count++;
                 }
               }
+  // 変換時のヒンティングで高さが 0 につぶれた字（BIZUDGothic 14pt の '_' など）は
+  // 描く画素が無いので、横線で補う。空白は幅も 0 なので当たらない。
+  if (baseH == 0 && baseW > 0 && renderMode == BW) {
+    for (int i = 0; i < drawW; i++) drawPixel(*x + drawLeft + i, *y - drawTop, pixelState);
+  }
+
               bmpVal = count ? static_cast<uint8_t>(3 - (inkSum + count / 2) / count) : 3;
             } else {
               const uint8_t byte = bitmap[pixelPosition / 4];
