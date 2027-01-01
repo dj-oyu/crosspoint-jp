@@ -1738,6 +1738,53 @@ int GfxRenderer::getKerning(const int fontId, const uint32_t leftCp, const uint3
   return kern;
 }
 
+namespace {
+// advance テーブルでの1文字の送り幅（12.4 固定小数点）。getTextAdvanceX と
+// fitTextAdvanceX の幅が食い違わないよう、ここだけで決める。
+int32_t tableAdvanceFP(const SdCardFont& font, const uint32_t cp, const uint8_t styleIdx, int32_t& fallbackFP) {
+  uint16_t advance = 0;
+  switch (font.lookupAdvance(cp, styleIdx, advance)) {
+    case SdCardFont::AdvanceLookup::Found:
+      return advance;
+    case SdCardFont::AdvanceLookup::NoGlyph:
+      if (fallbackFP < 0) fallbackFP = font.getAdvance('?', styleIdx);
+      return fallbackFP;
+    case SdCardFont::AdvanceLookup::NotCached:
+      // このテキスト用にテーブルが用意されていない場合は従来どおり 0 のままにする。
+      // ここで '?' 幅を足すと、ルビ先読み直後の TextBlock::render が
+      // 参照字 "一" を測るときに columnWidth を壊してしまう。
+      break;
+  }
+  return 0;
+}
+
+int tableWidthPx(const int32_t widthFP, const uint16_t scale) {
+  if (scale == 256) return fp4::toPixel(widthFP);
+  return fp4::toPixel(static_cast<int32_t>(static_cast<int64_t>(widthFP) * scale / 256));
+}
+}  // namespace
+
+bool GfxRenderer::fitTextAdvanceX(const int fontId, const std::string& text, const int maxWidth,
+                                  const EpdFontFamily::Style style, size_t& fitBytes) const {
+  const auto sdIt = sdCardFonts_.find(fontId);
+  if (sdIt == sdCardFonts_.end() || !sdIt->second->hasAdvanceTable()) return false;
+
+  const uint8_t styleIdx = static_cast<uint8_t>(style & EpdFontFamily::FONT_SELECT_MASK);
+  const uint16_t scale = getSdCardFontScale(fontId);
+  const auto* const begin = reinterpret_cast<const uint8_t*>(text.c_str());
+  const uint8_t* p = begin;
+  int32_t widthFP = 0;
+  int32_t fallbackFP = -1;
+  fitBytes = 0;
+  while (const uint32_t cp = utf8NextCodepoint(&p)) {
+    widthFP += tableAdvanceFP(*sdIt->second, cp, styleIdx, fallbackFP);
+    if (tableWidthPx(widthFP, scale) > maxWidth) return true;
+    fitBytes = static_cast<size_t>(p - begin);
+  }
+  fitBytes = text.size();
+  return true;
+}
+
 int GfxRenderer::getTextAdvanceX(const int fontId, const char* text, EpdFontFamily::Style style) const {
   // Advance table fast-path for SD card fonts during layout.
   // No kerning/ligature lookup — consistent with previous metadataOnly behavior
@@ -1754,27 +1801,9 @@ int GfxRenderer::getTextAdvanceX(const int fontId, const char* text, EpdFontFami
     // （builtinGlyphAdvanceX が組み込みフォントに対して担保しているのと同じ整合性）
     int32_t fallbackFP = -1;
     while (uint32_t cp = utf8NextCodepoint(reinterpret_cast<const uint8_t**>(&text))) {
-      uint16_t advance = 0;
-      switch (sdIt->second->lookupAdvance(cp, styleIdx, advance)) {
-        case SdCardFont::AdvanceLookup::Found:
-          widthFP += advance;
-          break;
-        case SdCardFont::AdvanceLookup::NoGlyph:
-          if (fallbackFP < 0) fallbackFP = sdIt->second->getAdvance('?', styleIdx);
-          widthFP += fallbackFP;
-          break;
-        case SdCardFont::AdvanceLookup::NotCached:
-          // このテキスト用にテーブルが用意されていない場合は従来どおり 0 のままにする。
-          // ここで '?' 幅を足すと、ルビ先読み直後の TextBlock::render が
-          // 参照字 "一" を測るときに columnWidth を壊してしまう。
-          break;
-      }
+      widthFP += tableAdvanceFP(*sdIt->second, cp, styleIdx, fallbackFP);
     }
-    const uint16_t scale = getSdCardFontScale(fontId);
-    if (scale != 256) {
-      return fp4::toPixel(static_cast<int32_t>(static_cast<int64_t>(widthFP) * scale / 256));
-    }
-    return fp4::toPixel(widthFP);
+    return tableWidthPx(widthFP, getSdCardFontScale(fontId));
   }
 
   // External reader font: compute advance using bitmap font metrics
@@ -2735,6 +2764,12 @@ void GfxRenderer::renderChar(const int fontId, const EpdFontFamily& fontFamily, 
     return std::make_pair(from, to > limit ? limit : to);
   };
 
+  // 変換時のヒンティングで高さが 0 につぶれた字（BIZUDGothic 14pt の '_' など）は
+  // 描く画素が無いので、横線で補う。空白は幅も 0 なので当たらない。
+  if (baseH == 0 && baseW > 0 && renderMode == BW) {
+    for (int i = 0; i < drawW; i++) drawPixel(*x + drawLeft + i, *y - drawTop, pixelState);
+  }
+
   if (bitmap != nullptr) {
     for (int pass = 0; pass < boldPasses; pass++) {
       const int xBoldOffset = pass;  // 2nd pass: 1px right shift for bold
@@ -2764,12 +2799,6 @@ void GfxRenderer::renderChar(const int fontId, const EpdFontFamily& fontFamily, 
                   count++;
                 }
               }
-  // 変換時のヒンティングで高さが 0 につぶれた字（BIZUDGothic 14pt の '_' など）は
-  // 描く画素が無いので、横線で補う。空白は幅も 0 なので当たらない。
-  if (baseH == 0 && baseW > 0 && renderMode == BW) {
-    for (int i = 0; i < drawW; i++) drawPixel(*x + drawLeft + i, *y - drawTop, pixelState);
-  }
-
               bmpVal = count ? static_cast<uint8_t>(3 - (inkSum + count / 2) / count) : 3;
             } else {
               const uint8_t byte = bitmap[pixelPosition / 4];
